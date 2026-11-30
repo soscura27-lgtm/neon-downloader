@@ -37,6 +37,10 @@ internal object VideoLyrics {
 
     /** Más tiempo que esto entre dos líneas de subtítulos es un cambio de estrofa (al copiar, línea en blanco). */
     private const val STANZA_GAP_MS = 6000L
+
+    /** Subtítulos automáticos: una pausa así entre dos palabras corta el verso; y como mucho tantas palabras. */
+    private const val WORD_PAUSE_MS = 650L
+    private const val MAX_WORDS = 9
     private const val MIN_LINES = 4
     private const val MIN_LETTERS = 40
 
@@ -131,12 +135,12 @@ internal object VideoLyrics {
         for (ext in listOf("json3", "vtt")) {
             val link = byExt[ext] ?: continue
             val body = runCatching { fetch(link) }.getOrNull() ?: continue
-            val lines = parse(body, ext)
+            val lines = parse(body, ext, automatic)
             if (lines.isNotEmpty()) return lines
         }
         val file = ytdlp.downloadSubtitle(url, key, automatic).getOrNull() ?: return null
         return try {
-            parse(file.readText(Charsets.UTF_8), file.extension)
+            parse(file.readText(Charsets.UTF_8), file.extension, automatic)
         } finally {
             runCatching { file.delete() }
         }
@@ -150,9 +154,61 @@ internal object VideoLyrics {
         }
     }
 
-    fun parse(text: String, ext: String): List<LyricsFinder.Line> {
-        val lines = if (ext.equals("json3", true) || text.trimStart().startsWith("{")) parseJson3(text) else parseVtt(text)
+    fun parse(text: String, ext: String, automatic: Boolean): List<LyricsFinder.Line> {
+        val json = ext.equals("json3", true) || text.trimStart().startsWith("{")
+        val lines = when {
+            // los automáticos vienen cortados por tiempo ("We're no strangers to" / "love. You know..."): se rehacen
+            // los versos con el momento de cada palabra
+            json && automatic -> parseJson3Words(text).ifEmpty { parseJson3(text) }
+            json -> parseJson3(text)
+            else -> parseVtt(text)
+        }
         return withoutRepeats(lines)
+    }
+
+    /**
+     * Subtítulos automáticos en json3: cada palabra trae su momento ("tOffsetMs"). Los versos se cortan en las pausas,
+     * después de un punto o cuando ya son largos, que es como se canta.
+     */
+    private fun parseJson3Words(text: String): List<LyricsFinder.Line> {
+        val events = runCatching { JSONObject(text).optJSONArray("events") }.getOrNull() ?: return emptyList()
+        val words = ArrayList<Pair<Long, String>>()
+        for (i in 0 until events.length()) {
+            val event = events.optJSONObject(i) ?: continue
+            val segs = event.optJSONArray("segs") ?: continue
+            val start = event.optLong("tStartMs", -1L)
+            if (start < 0) continue
+            for (j in 0 until segs.length()) {
+                val seg = segs.optJSONObject(j) ?: continue
+                val word = clean(seg.optString("utf8"))
+                if (word.isBlank()) continue
+                words.add(start + seg.optLong("tOffsetMs", 0L) to word)
+            }
+        }
+        words.sortBy { it.first }
+        val out = ArrayList<LyricsFinder.Line>()
+        val current = ArrayList<String>()
+        var lineStart = 0L
+        var lastTime = 0L
+        fun flush() {
+            if (current.isEmpty()) return
+            var line = current.joinToString(" ").replace(Regex("\\s+"), " ").trim()
+            // el reconocimiento de voz pone puntos al final de las frases; en una letra sobran
+            if (line.endsWith(".") && !line.endsWith("..")) line = line.dropLast(1)
+            if (line.isNotBlank()) out.add(LyricsFinder.Line(lineStart, line))
+            current.clear()
+        }
+        for ((time, word) in words) {
+            val endsSentence = current.lastOrNull()?.let { it.endsWith('.') || it.endsWith('?') || it.endsWith('!') } == true
+            if (current.isNotEmpty() && (time - lastTime >= WORD_PAUSE_MS || endsSentence || current.size >= MAX_WORDS)) {
+                flush()
+            }
+            if (current.isEmpty()) lineStart = time
+            current.add(word)
+            lastTime = time
+        }
+        flush()
+        return out
     }
 
     /** json3 de YouTube: {"events": [{"tStartMs", "dDurationMs", "segs": [{"utf8"}]}]}. */

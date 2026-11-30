@@ -309,6 +309,39 @@ def parse_json3(text):
     return dedup
 
 
+def parse_json3_words(text):
+    words = []
+    for event in json.loads(text).get("events", []):
+        start = event.get("tStartMs", -1)
+        if start < 0:
+            continue
+        for seg in event.get("segs") or []:
+            word = clean(seg.get("utf8", ""))
+            if word:
+                words.append((start + seg.get("tOffsetMs", 0), word))
+    words.sort(key=lambda w: w[0])
+    out, current, line_start, last = [], [], 0, 0
+
+    def flush():
+        if current:
+            line = " ".join(current).strip()
+            if line.endswith(".") and not line.endswith(".."):
+                line = line[:-1]
+            if line:
+                out.append((line_start, line))
+            current.clear()
+    for time_ms, word in words:
+        ends = bool(current) and current[-1][-1:] in ".?!"
+        if current and (time_ms - last >= 650 or ends or len(current) >= 9):
+            flush()
+        if not current:
+            line_start = time_ms
+        current.append(word)
+        last = time_ms
+    flush()
+    return out
+
+
 def probe_video_lyrics(video_id):
     exe = shutil.which("yt-dlp")
     if not exe:
@@ -331,7 +364,9 @@ def probe_video_lyrics(video_id):
           f"automáticos={len(auto)} idiomas, original={orig}")
     if auto and not orig:
         problemas.append(f"{video_id}: los subtítulos automáticos no traen ningún idioma '-orig'")
-    for label, tracks, key in (("del autor", manual, next(iter(sorted(manual)), None)),
+    lang = info.get("language") or (orig[0][:-5] if orig else None)
+    manual_key = next((k for k in manual if lang and (k == lang or k.startswith(lang + "-"))), None)
+    for label, tracks, key in (("del autor", manual, manual_key),
                                ("automáticos", auto, orig[0] if orig else None)):
         if not key:
             continue
@@ -346,8 +381,8 @@ def probe_video_lyrics(video_id):
         except Exception as e:  # noqa: BLE001 - diagnóstico
             print(f"      {label} ({key}): la dirección no se pudo leer ({e}); la app lo bajaría con yt-dlp")
             continue
-        parsed = parse_json3(body) if body.strip() else []
-        print(f"      {label} ({key}): {len(parsed)} líneas; primeras: {[t for _, t in parsed[:3]]}")
+        parsed = (parse_json3_words(body) if label == "automáticos" else parse_json3(body)) if body.strip() else []
+        print(f"      {label} ({key}): {len(parsed)} líneas; primeras: {[t for _, t in parsed[:6]]}")
 
 
 def main():
