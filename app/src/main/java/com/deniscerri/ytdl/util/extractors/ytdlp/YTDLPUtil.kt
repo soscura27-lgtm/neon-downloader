@@ -782,6 +782,8 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
             val request = YTDLRequest(url)
             request.addOption("--print", "%(.{id,title,description,language,duration,subtitles,automatic_captions})j")
             request.addOption("--no-playlist")
+            // sin formatos de vídeo (YouTube a veces no los da) la descripción y los subtítulos siguen sirviendo
+            request.addOption("--ignore-no-formats-error")
             request.applyDefaultOptionsForFetchingData(url)
             if (url.isYoutubeURL()) {
                 request.setYoutubeExtractorArgs(url)
@@ -819,6 +821,7 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
             request.addOption("--sub-langs", language)
             request.addOption("--sub-format", "json3/vtt/best")
             request.addOption("--no-playlist")
+            request.addOption("--ignore-no-formats-error")
             request.addOption("-o", "$name.%(ext)s")
             request.applyDefaultOptionsForFetchingData(url)
             if (url.isYoutubeURL()) {

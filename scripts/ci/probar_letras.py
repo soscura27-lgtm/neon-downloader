@@ -353,7 +353,7 @@ def probe_video_lyrics(video_id):
         print("    (yt-dlp no está instalado: se salta la letra del vídeo)")
         return
     url = "https://www.youtube.com/watch?v=" + video_id
-    run = subprocess.run([exe, "--skip-download", "--no-warnings", "--print",
+    run = subprocess.run([exe, "--skip-download", "--no-warnings", "--ignore-no-formats-error", "--print",
                           "%(.{language,subtitles,automatic_captions})j", url],
                          capture_output=True, text=True, timeout=180)
     lines = [l for l in run.stdout.splitlines() if l.startswith("{")]
