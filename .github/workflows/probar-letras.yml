@@ -27,6 +27,9 @@ jobs:
       - name: Descargar el código
         uses: actions/checkout@v4
 
+      - name: yt-dlp (para la letra sacada del vídeo)
+        run: python3 -m pip install --quiet --upgrade "yt-dlp[default]"
+
       - name: Probar YouTube Music y LRCLIB
         env:
           VIDEOS: ${{ inputs.videos }}

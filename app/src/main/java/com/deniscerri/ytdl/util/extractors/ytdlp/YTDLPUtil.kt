@@ -772,6 +772,74 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
         }
     }
 
+    /**
+     * Lo que el propio vídeo trae para sacar su letra (pantalla "Letra"): título, descripción, idioma y las listas de
+     * subtítulos, los subidos por el autor ("subtitles") y los automáticos de YouTube ("automatic_captions"), con sus
+     * direcciones. Es el JSON que devuelve yt-dlp.
+     */
+    suspend fun getVideoTextInfo(url: String) : Result<JSONObject> {
+        try {
+            val request = YTDLRequest(url)
+            request.addOption("--print", "%(.{id,title,description,language,duration,subtitles,automatic_captions})j")
+            request.addOption("--no-playlist")
+            request.applyDefaultOptionsForFetchingData(url)
+            if (url.isYoutubeURL()) {
+                request.setYoutubeExtractorArgs(url)
+            }
+
+            val ytdlResponse = RuntimeManager.getInstance().runKillable { processId ->
+                RuntimeManager.getInstance().execute(request, processId)
+            }
+            val line = ytdlResponse.out
+                .lineSequence()
+                .map { it.trim() }
+                .lastOrNull { it.startsWith("{") }
+                ?: return Result.failure(IllegalStateException("yt-dlp no devolvió datos del vídeo"))
+            return Result.success(JSONObject(line))
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            return Result.failure(e)
+        }
+    }
+
+    /**
+     * Descarga con yt-dlp un subtítulo del vídeo ([language] tal como lo nombra yt-dlp; [automatic] = los automáticos
+     * de YouTube) y devuelve el archivo (json3 si lo hay; si no, vtt). Lo usa la pantalla "Letra" cuando la dirección
+     * del subtítulo no se puede leer directamente (YouTube pide entonces un token que yt-dlp sí sabe conseguir).
+     */
+    suspend fun downloadSubtitle(url: String, language: String, automatic: Boolean) : Result<File> {
+        try {
+            // --sub-langs es una expresión regular de Python: solo se aceptan nombres simples ("es", "en-orig", "es-419")
+            if (!language.matches(Regex("[A-Za-z0-9_-]{1,40}"))) {
+                return Result.failure(IllegalArgumentException("idioma de subtítulos no válido"))
+            }
+            val name = "neon_lyrics_" + UUID.randomUUID().toString().take(8)
+            val request = YTDLRequest(url)
+            request.addOption(if (automatic) "--write-auto-subs" else "--write-subs")
+            request.addOption("--sub-langs", language)
+            request.addOption("--sub-format", "json3/vtt/best")
+            request.addOption("--no-playlist")
+            request.addOption("-o", "$name.%(ext)s")
+            request.applyDefaultOptionsForFetchingData(url)
+            if (url.isYoutubeURL()) {
+                request.setYoutubeExtractorArgs(url)
+            }
+
+            RuntimeManager.getInstance().runKillable { processId ->
+                RuntimeManager.getInstance().execute(request, processId)
+            }
+            val folder = File(FileUtil.getCachePath(context) + "/tmp")
+            val file = folder.listFiles()
+                ?.filter { it.name.startsWith("$name.") && !it.name.endsWith(".part") && it.length() > 0 }
+                ?.maxByOrNull { if (it.name.endsWith(".json3")) 1 else 0 }
+                ?: return Result.failure(IllegalStateException("yt-dlp no bajó el subtítulo"))
+            return Result.success(file)
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            return Result.failure(e)
+        }
+    }
+
     fun getVersion(context: Context, channel: String) : String {
         val prefVersion = if (listOf("stable", "nightly", "master").contains(channel)) {
             RuntimeManager.getInstance().version(context) ?: ""

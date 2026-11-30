@@ -1041,4 +1041,14 @@
     <string name="neon_lyrics_source_lrclib">LRCLIB</string>
     <string name="neon_lyrics_source_synced">Synced · %1$s · tap a line to jump there</string>
     <string name="neon_lyrics_source_plain">Lyrics · %1$s</string>
+    <string name="neon_lyrics_from_video">Get the lyrics from the video</string>
+    <string name="neon_lyrics_extracting">Getting the lyrics from the video…</string>
+    <string name="neon_lyrics_video_none">This video doesn\'t include the lyrics (no subtitles, nothing in the description)</string>
+    <string name="neon_lyrics_video_unavailable">This only works with a YouTube video</string>
+    <string name="neon_lyrics_video_choose">Lyrics from the video</string>
+    <string name="neon_lyrics_video_timed">Timed with the video</string>
+    <string name="neon_lyrics_video_plain">Text only</string>
+    <string name="neon_lyrics_source_video_captions">Video subtitles</string>
+    <string name="neon_lyrics_source_video_description">Video description</string>
+    <string name="neon_lyrics_source_video_auto">YouTube automatic subtitles (may have mistakes)</string>
 </resources>

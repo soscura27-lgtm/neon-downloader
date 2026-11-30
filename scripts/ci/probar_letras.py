@@ -8,6 +8,9 @@ con tiempos y de dónde. No compila nada. Lo usa .github/workflows/probar-letras
 Uso: python3 scripts/ci/probar_letras.py [idDeVideo ...]
 """
 import json
+import re
+import shutil
+import subprocess
 import sys
 import time
 import urllib.error
@@ -272,11 +275,87 @@ def probe(video_id, follow_counterpart=True):
         probe(track["counterpartId"], follow_counterpart=False)
 
 
+# --- La letra del propio vídeo (como app/src/main/java/com/deniscerri/ytdl/ui/lyrics/VideoLyrics.kt) ---
+
+SOUND_TAGS = re.compile(
+    r"[\[(（]\s*(m[uú]sica|music|musique|musik|aplausos?|applause|risas?|laughter|instrumental|intro|outro|"
+    r"silencio|silence|canto|singing|vocalizing|vocalizaci[oó]n|♪+)\s*[\])）]", re.IGNORECASE)
+
+
+def clean(raw):
+    line = SOUND_TAGS.sub(" ", raw)
+    line = re.sub(r"\[[^\]]{0,40}]", " ", line)
+    line = line.replace("♪", " ").replace("♫", " ").replace(">>", " ")
+    return re.sub(r"\s+", " ", line).strip()
+
+
+def parse_json3(text):
+    out = []
+    for event in json.loads(text).get("events", []):
+        segs = event.get("segs")
+        start = event.get("tStartMs", -1)
+        if not segs or start < 0:
+            continue
+        parts = [clean(p) for p in "".join(s.get("utf8", "") for s in segs).split("\n")]
+        parts = [p for p in parts if p]
+        for i, part in enumerate(parts):
+            out.append((start + event.get("dDurationMs", 0) * i // len(parts), part))
+    out.sort()
+    dedup = []
+    for line in out:
+        if dedup and dedup[-1][1].lower() == line[1].lower():
+            continue
+        dedup.append(line)
+    return dedup
+
+
+def probe_video_lyrics(video_id):
+    exe = shutil.which("yt-dlp")
+    if not exe:
+        print("    (yt-dlp no está instalado: se salta la letra del vídeo)")
+        return
+    url = "https://www.youtube.com/watch?v=" + video_id
+    run = subprocess.run([exe, "--skip-download", "--no-warnings", "--print",
+                          "%(.{language,subtitles,automatic_captions})j", url],
+                         capture_output=True, text=True, timeout=180)
+    lines = [l for l in run.stdout.splitlines() if l.startswith("{")]
+    if not lines:
+        err = (run.stderr.strip().splitlines() or ["?"])[-1]
+        print(f"    letra del vídeo: yt-dlp no pudo leerlo ({err[:160]}) — normal en GitHub si YouTube lo bloquea")
+        return
+    info = json.loads(lines[-1])
+    manual = {k: v for k, v in (info.get("subtitles") or {}).items() if k != "live_chat"}
+    auto = info.get("automatic_captions") or {}
+    orig = [k for k in auto if k.endswith("-orig")]
+    print(f"    letra del vídeo: idioma={info.get('language')} subtítulos del autor={sorted(manual)[:8]} "
+          f"automáticos={len(auto)} idiomas, original={orig}")
+    if auto and not orig:
+        problemas.append(f"{video_id}: los subtítulos automáticos no traen ningún idioma '-orig'")
+    for label, tracks, key in (("del autor", manual, next(iter(sorted(manual)), None)),
+                               ("automáticos", auto, orig[0] if orig else None)):
+        if not key:
+            continue
+        link = next((f["url"] for f in tracks[key] if f.get("ext") == "json3"), None)
+        if not link:
+            print(f"      {label} ({key}): sin json3")
+            continue
+        try:
+            with urllib.request.urlopen(urllib.request.Request(link, headers={"User-Agent": "Mozilla/5.0"}),
+                                        timeout=30) as r:
+                body = r.read().decode()
+        except Exception as e:  # noqa: BLE001 - diagnóstico
+            print(f"      {label} ({key}): la dirección no se pudo leer ({e}); la app lo bajaría con yt-dlp")
+            continue
+        parsed = parse_json3(body) if body.strip() else []
+        print(f"      {label} ({key}): {len(parsed)} líneas; primeras: {[t for _, t in parsed[:3]]}")
+
+
 def main():
     videos = sys.argv[1:] or VIDEOS
     for v in videos:
         try:
             probe(v)
+            probe_video_lyrics(v)
         except Exception as e:  # noqa: BLE001 - es un diagnóstico: se cuenta y se sigue
             print(f"    ERROR: {type(e).__name__}: {e}")
             problemas.append(f"{v}: {type(e).__name__}: {e}")

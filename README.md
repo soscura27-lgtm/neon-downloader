@@ -58,7 +58,10 @@ cian y naranja neón, tipografía Orbitron y fondo espacial). Está basada en
   elegir qué parte copiar; también se puede compartir y agrandar. Si la letra trae tiempos se marca la línea que va
   sonando (tocar una línea lleva la canción a esa parte) y se puede ajustar si va adelantada o atrasada. Cambia
   sola al pasar a la siguiente canción del Mix. Las letras vienen de YouTube Music (las de su app) y de LRCLIB; si
-  sale una equivocada, "Buscar otra letra" deja elegir la buena y se recuerda para esa canción.
+  no la tienen (covers, canciones poco conocidas), **se saca del propio vídeo**: sus subtítulos, la letra pegada en
+  la descripción o los subtítulos automáticos de YouTube (su reconocimiento de la voz del vídeo, con tiempos).
+  "Sacar la letra del vídeo" (menú de la letra) lo hace a mano cuando la encontrada no es la de ese vídeo. Si sale
+  una equivocada, "Buscar otra letra" deja elegir la buena; lo elegido se recuerda para esa canción.
 - **Versión y novedades** (en Más y en el menú ⋮ de Explorar): número de compilación, fecha y cambio instalados,
   la lista de cambios y "Buscar actualización" (compara con la última compilación publicada en GitHub). Al abrir
   la app después de actualizar aparece solo como **"¡Actualizada!"** con lo nuevo marcado: así sabes que se

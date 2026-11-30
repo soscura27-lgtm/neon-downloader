@@ -60,8 +60,10 @@ import java.util.Locale
  * siguiente canción del Mix o de la playlist, la letra cambia sola. Si la letra trae tiempos se marca la línea que va
  * sonando y, al tocar una línea, la canción va a esa parte.
  *
- * Las letras vienen de YouTube Music (las de su app, de Musixmatch o LyricFind) y de LRCLIB (ver [LyricsFinder]); si
- * la encontrada no es la buena, "Buscar otra letra" deja elegir otra, y esa se recuerda para esa canción.
+ * Las letras vienen de YouTube Music (las de su app, de Musixmatch o LyricFind) y de LRCLIB; si ninguno la tiene, se
+ * saca del propio vídeo: sus subtítulos, la descripción o los subtítulos automáticos de YouTube (ver [LyricsFinder]).
+ * Si la encontrada no es la buena, "Buscar otra letra" o "Sacar la letra del vídeo" dejan elegir otra, y esa se
+ * recuerda para esa canción.
  */
 class LyricsDialog : AppCompatDialogFragment() {
 
@@ -267,7 +269,18 @@ class LyricsDialog : AppCompatDialogFragment() {
         showScreen(Screen.LOADING)
         val app = requireContext().applicationContext
         loadJob = viewLifecycleOwner.lifecycleScope.launch {
-            val result = withContext(Dispatchers.IO) { runCatching { LyricsFinder.find(app, target, force) } }
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    LyricsFinder.find(app, target, force) {
+                        // YouTube Music y LRCLIB no la tienen: ahora se saca del vídeo (tarda unos segundos más)
+                        handler.post {
+                            if (isAdded && lyricsKey == target.key && screen == Screen.LOADING) {
+                                messageView.setText(R.string.neon_lyrics_extracting)
+                            }
+                        }
+                    }
+                }
+            }
             if (lyricsKey != target.key || !isAdded) return@launch
             val found = result.getOrNull()
             when {
@@ -308,13 +321,18 @@ class LyricsDialog : AppCompatDialogFragment() {
 
     private fun sourceText(found: LyricsFinder.Lyrics): String {
         var origin = getString(
-            when (found.source) {
-                LyricsFinder.Source.YOUTUBE_MUSIC -> R.string.neon_lyrics_source_ytm
-                LyricsFinder.Source.LRCLIB -> R.string.neon_lyrics_source_lrclib
-            }
+            sourceName(found.source)
         )
         if (found.sourceNote.isNotBlank()) origin += " · " + found.sourceNote
         return getString(if (found.synced) R.string.neon_lyrics_source_synced else R.string.neon_lyrics_source_plain, origin)
+    }
+
+    private fun sourceName(source: LyricsFinder.Source): Int = when (source) {
+        LyricsFinder.Source.YOUTUBE_MUSIC -> R.string.neon_lyrics_source_ytm
+        LyricsFinder.Source.LRCLIB -> R.string.neon_lyrics_source_lrclib
+        LyricsFinder.Source.VIDEO_CAPTIONS -> R.string.neon_lyrics_source_video_captions
+        LyricsFinder.Source.VIDEO_DESCRIPTION -> R.string.neon_lyrics_source_video_description
+        LyricsFinder.Source.VIDEO_AUTO_CAPTIONS -> R.string.neon_lyrics_source_video_auto
     }
 
     private fun showScreen(target: Screen, force: Boolean = false) {
@@ -501,6 +519,7 @@ class LyricsDialog : AppCompatDialogFragment() {
             when (item.itemId) {
                 R.id.lyrics_menu_share -> shareLyrics()
                 R.id.lyrics_menu_search -> showSearchDialog()
+                R.id.lyrics_menu_video -> extractFromVideo()
                 R.id.lyrics_menu_bigger -> changeTextSize(TEXT_STEP_SP)
                 R.id.lyrics_menu_smaller -> changeTextSize(-TEXT_STEP_SP)
                 R.id.lyrics_menu_offset -> offsetRow.isVisible = !offsetRow.isVisible
@@ -665,6 +684,74 @@ class LyricsDialog : AppCompatDialogFragment() {
             .setAdapter(rows) { _, which -> choose(results[which]) }
             .setNegativeButton(R.string.cancel, null)
             .show()
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // La letra del propio vídeo
+    // ------------------------------------------------------------------------------------------
+
+    /** Subtítulos, descripción o subtítulos automáticos del vídeo que suena; si hay varias, se elige. */
+    private fun extractFromVideo() {
+        val current = track
+        if (current?.videoId == null) {
+            toast(R.string.neon_lyrics_video_unavailable)
+            return
+        }
+        val before = screen
+        loadJob?.cancel()
+        searching = true
+        showScreen(Screen.LOADING, force = true)
+        messageView.setText(R.string.neon_lyrics_extracting)
+        val app = requireContext().applicationContext
+        loadJob = viewLifecycleOwner.lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { LyricsFinder.videoLyrics(app, current) } }
+            searching = false
+            if (!isAdded) return@launch
+            // lo que había antes vuelve a verse (si no se elige nada, no se pierde)
+            if (lyrics != null) showScreen(Screen.LYRICS, force = true) else if (before != null) showScreen(before, force = true)
+            if (track?.key != current.key) return@launch
+            val options = result.getOrNull().orEmpty()
+            when {
+                result.isFailure -> toast(R.string.neon_lyrics_offline)
+                options.isEmpty() -> toast(R.string.neon_lyrics_video_none)
+                options.size == 1 -> chooseVideo(current, options[0])
+                else -> showVideoOptions(current, options)
+            }
+        }
+    }
+
+    private fun showVideoOptions(current: LyricsTrack, options: List<LyricsFinder.Lyrics>) {
+        val context = requireContext()
+        val rows = object : ArrayAdapter<LyricsFinder.Lyrics>(context, 0, options) {
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val row = convertView
+                    ?: LayoutInflater.from(context).inflate(R.layout.lyrics_search_result_item, parent, false)
+                val item = getItem(position)!!
+                row.findViewById<TextView>(R.id.result_title).text = getString(sourceName(item.source))
+                row.findViewById<TextView>(R.id.result_subtitle).isVisible = false
+                row.findViewById<TextView>(R.id.result_info).setText(
+                    if (item.synced) R.string.neon_lyrics_video_timed else R.string.neon_lyrics_video_plain
+                )
+                row.findViewById<TextView>(R.id.result_preview).apply {
+                    val preview = item.lines.map { it.text }.filter { it.isNotBlank() }.take(2).joinToString("\n")
+                    text = preview
+                    isVisible = preview.isNotBlank()
+                }
+                return row
+            }
+        }
+        MaterialAlertDialogBuilder(context)
+            .setTitle(R.string.neon_lyrics_video_choose)
+            .setAdapter(rows) { _, which -> chooseVideo(current, options[which]) }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun chooseVideo(current: LyricsTrack, chosen: LyricsFinder.Lyrics) {
+        LyricsFinder.chooseVideo(requireContext().applicationContext, current, chosen)
+        textMode = false
+        showLyrics(chosen, current.key)
+        toast(R.string.neon_lyrics_chosen)
     }
 
     private fun choose(choice: LrcLibUtil.Lyrics) {

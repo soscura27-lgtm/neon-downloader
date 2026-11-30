@@ -13,6 +13,9 @@
         android:title="@string/neon_lyrics_search"
         app:showAsAction="ifRoom" />
     <item
+        android:id="@+id/lyrics_menu_video"
+        android:title="@string/neon_lyrics_from_video" />
+    <item
         android:id="@+id/lyrics_menu_bigger"
         android:title="@string/neon_lyrics_bigger" />
     <item

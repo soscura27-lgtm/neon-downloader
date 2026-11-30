@@ -988,6 +988,16 @@
     <string name="neon_lyrics_source_lrclib">LRCLIB</string>
     <string name="neon_lyrics_source_synced">Sincronizada · %1$s · toca una línea para ir a esa parte</string>
     <string name="neon_lyrics_source_plain">Letra · %1$s</string>
+    <string name="neon_lyrics_from_video">Sacar la letra del vídeo</string>
+    <string name="neon_lyrics_extracting">Sacando la letra del vídeo…</string>
+    <string name="neon_lyrics_video_none">Este vídeo no trae la letra (ni subtítulos ni en la descripción)</string>
+    <string name="neon_lyrics_video_unavailable">Solo se puede con un vídeo de YouTube</string>
+    <string name="neon_lyrics_video_choose">Letra del vídeo</string>
+    <string name="neon_lyrics_video_timed">Con tiempos del vídeo</string>
+    <string name="neon_lyrics_video_plain">Solo texto</string>
+    <string name="neon_lyrics_source_video_captions">Subtítulos del vídeo</string>
+    <string name="neon_lyrics_source_video_description">Descripción del vídeo</string>
+    <string name="neon_lyrics_source_video_auto">Subtítulos automáticos de YouTube (pueden tener errores)</string>
 
     <!-- Letras al descargar audio (textos de YTDLnis que aún no estaban traducidos) -->
     <string name="lyrics">Letra</string>

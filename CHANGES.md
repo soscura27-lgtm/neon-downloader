@@ -88,6 +88,14 @@ Aviso de modificación (GPL‑3.0 §5a). Base: <https://github.com/deniscerri/yt
   historial (`assets/neon_changelog.json`, no se sube al repositorio). Aviso "¡Actualizada!" al abrir una compilación
   distinta (`MainActivity`), fila en Más, opción en el menú de Explorar y comprobación de la última compilación
   publicada (las notas de cada Release llevan `neon-build:N`).
+- **Letra sacada del vídeo** (`ui/lyrics/VideoLyrics.kt`, `YTDLPUtil.getVideoTextInfo` / `downloadSubtitle`): si
+  YouTube Music y LRCLIB no tienen la letra, se usa la del propio vídeo. yt-dlp (con la cuenta, los tokens y los
+  ajustes de la app) da la descripción y las listas de subtítulos; se toman los del autor en el idioma del vídeo y
+  los automáticos originales (`-orig`), se leen en json3 (o vtt) de su dirección y, si YouTube no deja, los baja
+  yt-dlp. Se quitan marcas como "[Música]" y líneas repetidas; los subtítulos van con los tiempos del vídeo. La
+  letra de la descripción se busca después de "Letra:/Lyrics:" o como el bloque de versos más largo, sin enlaces,
+  redes ni créditos. Menú "Sacar la letra del vídeo" (elige entre lo que haya) y elección recordada por canción.
+  `probar-letras.yml` también comprueba con yt-dlp los subtítulos de unos vídeos.
 - **Giro y pantalla completa en Explorar** (`ExploreFragment.kt`, `res/raw/explore_watch.js`, `MainActivity`,
   manifiesto): al girar, Android recreaba la actividad y el WebView se destruía (la página se recargaba y YouTube
   volvía a empezar el vídeo en silencio). Ahora `MainActivity` declara `orientation|screenSize|screenLayout|

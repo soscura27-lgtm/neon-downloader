@@ -33,6 +33,8 @@ data class LyricsTrack(
  *  2. YouTube Music, por el vídeo: es la letra de esa canción exacta (de Musixmatch o LyricFind) y además da el
  *     nombre real de la canción y del artista, que sirven para el paso siguiente.
  *  3. LRCLIB (letras libres, casi siempre con tiempos), con esos nombres y la duración del vídeo.
+ *  4. Si ninguna la tiene (covers, canciones poco conocidas...), la letra del propio vídeo: sus subtítulos, la
+ *     descripción o los subtítulos automáticos de YouTube ([VideoLyrics]).
  *
  * La letra solo se marca como sincronizada si sus tiempos valen para este vídeo (misma duración o la canción
  * misma); si no, se enseña como texto. Lo encontrado se guarda unos minutos en memoria.
@@ -43,7 +45,7 @@ object LyricsFinder {
 
     data class Line(val timeMs: Long, val text: String)
 
-    enum class Source { YOUTUBE_MUSIC, LRCLIB }
+    enum class Source { YOUTUBE_MUSIC, LRCLIB, VIDEO_CAPTIONS, VIDEO_DESCRIPTION, VIDEO_AUTO_CAPTIONS }
 
     data class Lyrics(
         /** Canción y artista encontrados. */
@@ -61,6 +63,7 @@ object LyricsFinder {
     )
 
     private const val PREF_CHOICES = "neon_lyrics_choices"
+    private const val PREF_VIDEO_CHOICES = "neon_lyrics_video_choices"
     private const val MAX_CHOICES = 300
     private const val NOT_FOUND_TTL_MS = 10 * 60 * 1000L
 
@@ -80,7 +83,13 @@ object LyricsFinder {
      * La letra de [track], o null si no hay. Lanza IOException si no se pudo llegar a ninguna fuente (sin conexión).
      * Con [force] se vuelve a buscar aunque ya se tenga (y se olvida lo elegido a mano).
      */
-    fun find(context: Context, track: LyricsTrack, force: Boolean = false): Lyrics? {
+    suspend fun find(
+        context: Context,
+        track: LyricsTrack,
+        force: Boolean = false,
+        /** Se llama (desde el hilo de fondo) al pasar a sacar la letra del vídeo, que tarda más. */
+        onVideoStep: (() -> Unit)? = null
+    ): Lyrics? {
         val key = track.key
         if (force) {
             found.remove(key)
@@ -91,7 +100,7 @@ object LyricsFinder {
             missing.get(key)?.let { if (SystemClock.elapsedRealtime() - it < NOT_FOUND_TTL_MS) return null }
         }
         val attempt = Attempt()
-        val result = search(context, track, attempt)
+        val result = search(context, track, attempt, onVideoStep)
         if (result != null) {
             found.put(key, result)
             missing.remove(key)
@@ -111,6 +120,7 @@ object LyricsFinder {
         if (track != null) {
             found.put(track.key, lyrics)
             missing.remove(track.key)
+            removeKey(context, PREF_VIDEO_CHOICES, track.key)
             if (choice.id > 0) saveChoice(context, track, choice.id)
         }
         return lyrics
@@ -125,7 +135,7 @@ object LyricsFinder {
         var reached = false
         var error: Exception? = null
 
-        fun <T> ask(block: () -> T?): T? {
+        inline fun <T> ask(block: () -> T?): T? {
             return try {
                 block().also { reached = true }
             } catch (e: Exception) {
@@ -135,8 +145,17 @@ object LyricsFinder {
         }
     }
 
-    private fun search(context: Context, track: LyricsTrack, attempt: Attempt): Lyrics? {
-        // 1. lo que se eligió a mano para esta canción
+    private suspend fun search(
+        context: Context,
+        track: LyricsTrack,
+        attempt: Attempt,
+        onVideoStep: (() -> Unit)?
+    ): Lyrics? {
+        // 1. lo que se eligió a mano para esta canción: una letra de LRCLIB o la del propio vídeo
+        savedVideoChoice(context, track)?.let { kind ->
+            onVideoStep?.invoke()
+            attempt.ask { videoLyrics(context, track) }?.firstOrNull { it.source == kind }?.let { return it }
+        }
         savedChoice(context, track)?.let { id ->
             attempt.ask { LrcLibUtil.byId(id) }?.let { chosen ->
                 return fromLrclib(chosen, synced = chosen.isSynced && timingFits(chosen.durationSec, track.durationSec))
@@ -180,7 +199,49 @@ object LyricsFinder {
             val best = TitleParser.bestMatch(results, title, artist, duration) ?: continue
             return fromLrclib(best, synced = best.isSynced && timingFits(best.durationSec, duration))
         }
+
+        // 6. nadie la tiene: la letra del propio vídeo (subtítulos, descripción o subtítulos automáticos)
+        if (track.videoId != null) {
+            onVideoStep?.invoke()
+            attempt.ask { videoLyrics(context, track) }?.firstOrNull()?.let { return it }
+        }
         return null
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // La letra del propio vídeo
+    // ------------------------------------------------------------------------------------------
+
+    /**
+     * Todas las letras que se pueden sacar del vídeo que suena, de la más fiable a la menos (vacía si no trae
+     * ninguna). Tarda unos segundos la primera vez. Lanza una excepción si no se pudo preguntar a YouTube.
+     */
+    suspend fun videoLyrics(context: Context, track: LyricsTrack): List<Lyrics> {
+        val videoId = track.videoId ?: return emptyList()
+        return VideoLyrics.extract(context, videoId).map { fromVideo(it, track) }
+    }
+
+    /** El usuario eligió la letra del vídeo para esta canción: se usará siempre que vuelva a sonar. */
+    fun chooseVideo(context: Context, track: LyricsTrack, lyrics: Lyrics) {
+        found.put(track.key, lyrics)
+        missing.remove(track.key)
+        saveVideoChoice(context, track, lyrics.source)
+    }
+
+    private fun fromVideo(option: VideoLyrics.Option, track: LyricsTrack): Lyrics {
+        val (song, artist) = TitleParser.parse(track.title.ifBlank { option.title }, track.artist)
+        return Lyrics(
+            title = song,
+            artist = artist,
+            lines = option.lines,
+            synced = option.timed,
+            text = option.text,
+            source = when (option.kind) {
+                VideoLyrics.Kind.CAPTIONS -> Source.VIDEO_CAPTIONS
+                VideoLyrics.Kind.DESCRIPTION -> Source.VIDEO_DESCRIPTION
+                VideoLyrics.Kind.AUTO_CAPTIONS -> Source.VIDEO_AUTO_CAPTIONS
+            }
+        )
     }
 
     /** Los tiempos de una letra valen si dura lo mismo que lo que suena (o si no se sabe cuánto dura). */
@@ -249,10 +310,35 @@ object LyricsFinder {
     }
 
     private fun forgetChoice(context: Context, track: LyricsTrack) {
-        val all = choices(context)
-        if (!all.has(track.key)) return
+        removeKey(context, PREF_CHOICES, track.key)
+        removeKey(context, PREF_VIDEO_CHOICES, track.key)
+    }
+
+    private fun readMap(context: Context, pref: String): JSONObject {
+        val raw = PreferenceManager.getDefaultSharedPreferences(context).getString(pref, null)
+        return runCatching { JSONObject(raw ?: "{}") }.getOrDefault(JSONObject())
+    }
+
+    private fun removeKey(context: Context, pref: String, key: String) {
+        val all = readMap(context, pref)
+        if (!all.has(key)) return
+        all.remove(key)
+        PreferenceManager.getDefaultSharedPreferences(context).edit().putString(pref, all.toString()).apply()
+    }
+
+    private fun savedVideoChoice(context: Context, track: LyricsTrack): Source? {
+        if (track.videoId == null) return null
+        val name = readMap(context, PREF_VIDEO_CHOICES).optString(track.key)
+        return Source.values().firstOrNull { it.name == name }
+    }
+
+    private fun saveVideoChoice(context: Context, track: LyricsTrack, source: Source) {
+        val all = readMap(context, PREF_VIDEO_CHOICES)
         all.remove(track.key)
-        PreferenceManager.getDefaultSharedPreferences(context).edit().putString(PREF_CHOICES, all.toString()).apply()
+        all.put(track.key, source.name)
+        while (all.length() > MAX_CHOICES) all.remove(all.keys().next())
+        removeKey(context, PREF_CHOICES, track.key)
+        PreferenceManager.getDefaultSharedPreferences(context).edit().putString(PREF_VIDEO_CHOICES, all.toString()).apply()
     }
 }
 
