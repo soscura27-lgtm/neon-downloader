@@ -38,9 +38,14 @@ internal object VideoLyrics {
     /** Más tiempo que esto entre dos líneas de subtítulos es un cambio de estrofa (al copiar, línea en blanco). */
     private const val STANZA_GAP_MS = 6000L
 
-    /** Subtítulos automáticos: una pausa así entre dos palabras corta el verso; y como mucho tantas palabras. */
-    private const val WORD_PAUSE_MS = 650L
-    private const val MAX_WORDS = 9
+    /**
+     * Subtítulos automáticos: el verso se corta al final de cada frase (el reconocimiento de voz pone los puntos), en
+     * un silencio largo (al cantar, cada palabra dura bastante) o cuando ya es muy largo. Nunca queda un verso de una o
+     * dos palabras sueltas por una nota larga.
+     */
+    private const val WORD_PAUSE_MS = 1800L
+    private const val MIN_WORDS_FOR_PAUSE = 3
+    private const val MAX_WORDS = 12
     private const val MIN_LINES = 4
     private const val MIN_LETTERS = 40
 
@@ -200,7 +205,8 @@ internal object VideoLyrics {
         }
         for ((time, word) in words) {
             val endsSentence = current.lastOrNull()?.let { it.endsWith('.') || it.endsWith('?') || it.endsWith('!') } == true
-            if (current.isNotEmpty() && (time - lastTime >= WORD_PAUSE_MS || endsSentence || current.size >= MAX_WORDS)) {
+            val pause = time - lastTime >= WORD_PAUSE_MS && current.size >= MIN_WORDS_FOR_PAUSE
+            if (current.isNotEmpty() && (endsSentence || pause || current.size >= MAX_WORDS)) {
                 flush()
             }
             if (current.isEmpty()) lineStart = time

@@ -209,6 +209,10 @@ def lyrics(browse_id):
             print(f"      [{ms / 1000:7.2f}] {text}")
         if lines:
             result = ("timed", lines[-1][0])
+        elif t[1] is not None and "staticLayout" in (obj(a, "contents", "elementRenderer", "newElement", "type",
+                                                         "componentType", "model", "timedLyricsModel",
+                                                         "lyricsData") or {}):
+            print("    letra (Android): variante sin tiempos (staticLayout): la app usa la letra de la web")
         else:
             problemas.append(f"{browse_id}: la letra con tiempos llegó pero no se pudo leer ninguna línea")
     p = plain(a) if a else None
@@ -332,7 +336,8 @@ def parse_json3_words(text):
             current.clear()
     for time_ms, word in words:
         ends = bool(current) and current[-1][-1:] in ".?!"
-        if current and (time_ms - last >= 650 or ends or len(current) >= 9):
+        pause = time_ms - last >= 1800 and len(current) >= 3
+        if current and (ends or pause or len(current) >= 12):
             flush()
         if not current:
             line_start = time_ms
