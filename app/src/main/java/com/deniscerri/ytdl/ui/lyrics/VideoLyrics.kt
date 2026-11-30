@@ -191,22 +191,31 @@ internal object VideoLyrics {
             }
         }
         words.sortBy { it.first }
-        val out = ArrayList<LyricsFinder.Line>()
+
+        // versos: momento de inicio, palabras y si terminó una frase (punto, interrogación...)
+        class Verse(val start: Long, val words: ArrayList<String>, var endsSentence: Boolean)
+        val verses = ArrayList<Verse>()
         val current = ArrayList<String>()
         var lineStart = 0L
         var lastTime = 0L
+        fun endsSentence(word: String?) = word != null && (word.endsWith('.') || word.endsWith('?') || word.endsWith('!'))
         fun flush() {
             if (current.isEmpty()) return
-            var line = current.joinToString(" ").replace(Regex("\\s+"), " ").trim()
-            // el reconocimiento de voz pone puntos al final de las frases; en una letra sobran
-            if (line.endsWith(".") && !line.endsWith("..")) line = line.dropLast(1)
-            if (line.isNotBlank()) out.add(LyricsFinder.Line(lineStart, line))
+            val previous = verses.lastOrNull()
+            // una o dos palabras sueltas tras una nota larga ("strangers to" / "love") van con el verso anterior
+            if (current.size <= 2 && previous != null && !previous.endsSentence &&
+                previous.words.size + current.size <= MAX_WORDS
+            ) {
+                previous.words.addAll(current)
+                previous.endsSentence = endsSentence(current.last())
+            } else {
+                verses.add(Verse(lineStart, ArrayList(current), endsSentence(current.last())))
+            }
             current.clear()
         }
         for ((time, word) in words) {
-            val endsSentence = current.lastOrNull()?.let { it.endsWith('.') || it.endsWith('?') || it.endsWith('!') } == true
             val pause = time - lastTime >= WORD_PAUSE_MS && current.size >= MIN_WORDS_FOR_PAUSE
-            if (current.isNotEmpty() && (endsSentence || pause || current.size >= MAX_WORDS)) {
+            if (current.isNotEmpty() && (endsSentence(current.last()) || pause || current.size >= MAX_WORDS)) {
                 flush()
             }
             if (current.isEmpty()) lineStart = time
@@ -214,7 +223,13 @@ internal object VideoLyrics {
             lastTime = time
         }
         flush()
-        return out
+
+        return verses.mapNotNull { verse ->
+            var line = verse.words.joinToString(" ").replace(Regex("\\s+"), " ").trim()
+            // el reconocimiento de voz pone puntos al final de las frases; en una letra sobran
+            if (line.endsWith(".") && !line.endsWith("..")) line = line.dropLast(1)
+            line.takeIf { it.isNotBlank() }?.let { LyricsFinder.Line(verse.start, it) }
+        }
     }
 
     /** json3 de YouTube: {"events": [{"tStartMs", "dDurationMs", "segs": [{"utf8"}]}]}. */

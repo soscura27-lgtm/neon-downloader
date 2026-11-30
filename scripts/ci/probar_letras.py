@@ -324,26 +324,38 @@ def parse_json3_words(text):
             if word:
                 words.append((start + seg.get("tOffsetMs", 0), word))
     words.sort(key=lambda w: w[0])
-    out, current, line_start, last = [], [], 0, 0
+    verses, current = [], []
+    state = {"start": 0, "last": 0}
+
+    def ends(word):
+        return word[-1:] in ".?!"
 
     def flush():
-        if current:
-            line = " ".join(current).strip()
-            if line.endswith(".") and not line.endswith(".."):
-                line = line[:-1]
-            if line:
-                out.append((line_start, line))
-            current.clear()
+        if not current:
+            return
+        prev = verses[-1] if verses else None
+        if len(current) <= 2 and prev and not prev[2] and len(prev[1]) + len(current) <= 12:
+            prev[1].extend(current)
+            prev[2] = ends(current[-1])
+        else:
+            verses.append([state["start"], list(current), ends(current[-1])])
+        current.clear()
     for time_ms, word in words:
-        ends = bool(current) and current[-1][-1:] in ".?!"
-        pause = time_ms - last >= 1800 and len(current) >= 3
-        if current and (ends or pause or len(current) >= 12):
+        pause = time_ms - state["last"] >= 1800 and len(current) >= 3
+        if current and (ends(current[-1]) or pause or len(current) >= 12):
             flush()
         if not current:
-            line_start = time_ms
+            state["start"] = time_ms
         current.append(word)
-        last = time_ms
+        state["last"] = time_ms
     flush()
+    out = []
+    for start, verse_words, _ in verses:
+        line = " ".join(verse_words).strip()
+        if line.endswith(".") and not line.endswith(".."):
+            line = line[:-1]
+        if line:
+            out.append((start, line))
     return out
 
 
