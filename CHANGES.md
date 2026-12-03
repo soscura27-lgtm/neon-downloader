@@ -40,6 +40,24 @@ Aviso de modificación (GPL‑3.0 §5a). Base: <https://github.com/deniscerri/yt
   `ui/downloads/QueuePlacementDialog.kt`, `QueuedDownloadsFragment.kt`): posición 1 = la siguiente en
   empezar. `DownloadRepository.startDownloadWorker` ya no fija una lista de prioridad con los 20
   primeros de cada tanda (solo para las programadas), de modo que manda el orden de la cola.
+- **Mix en tandas de 10** (`util/MixBatches.kt`, `util/DownloadQueueUtil.kt`, `work/DownloadWorker.kt`,
+  `DownloadDao.kt`, `DownloadRepository.Status.Reserved`, `ui/downloads/ActiveQueuedDownloadsFragment.kt`,
+  `fragment_downloads.xml`): al poner en cola más de 10 vídeos de un Mix (`list=RD...`) entran los 10 primeros y el
+  resto queda con el estado nuevo `Reserved`, fuera de la cola y del descargador. El `DownloadWorker` pasa la
+  siguiente tanda a la cola (al principio y en su orden, `DownloadDao.moveReservedToQueue`) cuando ya no queda
+  ningún vídeo de Mix esperando; no lo hace con la cola en pausa ni adelanta los programados para más tarde.
+  `MixBatches.resume` lo repasa al abrir la app y la pantalla de descargas. La reserva cuenta en el nivel de descarga
+  (`DownloadProgressViewModel`) y en la detección de duplicados, se ve y se puede quitar desde la hoja de la cola, y
+  "cancelar todo" y "borrar la cola" se la llevan también.
+- **Cada vídeo de un Mix desde su propia dirección** (`YTDLPUtil.buildYTDLRequest`): antes se descargaba con la
+  dirección del Mix y `--match-filter id~=...`, de modo que yt-dlp releía el Mix entero (que no tiene final) por cada
+  vídeo. Ahora se usa la dirección del vídeo con `--no-playlist` y los metadatos de la lista (`playlist_title`,
+  `playlist_index`) se añaden a mano, como con la opción "usar la dirección del elemento".
+- **Cola y descargador más ligeros**: "descargar ya" sin hoja de opciones pone toda la lista en cola de una vez
+  (antes, una puesta en cola y un `DownloadWorker` nuevo por vídeo); el worker no relanza una descarga que acaba de
+  arrancar y aún no figura como activa (`launching`), llena todos los huecos libres y no falla si hay más descargas
+  activas que las permitidas; la salida de yt-dlp ya no crea una corrutina por línea (registro guardado como mucho una
+  vez por segundo y salida en memoria con tope de 256 KB); `ResultRepository.getYoutubeMix` quita vídeos repetidos.
 - **Escuchar solo audio en segundo plano** (`services/MusicService.kt`, `ui/explore/ExplorePlayer.kt`,
   botón "Escuchar" y barra del reproductor en `fragment_explore.xml`): servicio `MediaSessionService`
   (Media3 `media3-session`, tipo de servicio en primer plano `mediaPlayback`) con ExoPlayer. El audio se

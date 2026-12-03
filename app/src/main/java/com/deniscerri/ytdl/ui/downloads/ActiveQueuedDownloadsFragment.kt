@@ -8,6 +8,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.coordinatorlayout.widget.CoordinatorLayout
 import androidx.core.view.isVisible
@@ -16,13 +17,18 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.RecyclerView
 import com.deniscerri.ytdl.R
+import com.deniscerri.ytdl.database.DBManager
+import com.deniscerri.ytdl.database.repository.DownloadRepository
 import com.deniscerri.ytdl.database.viewmodel.DownloadViewModel
 import com.deniscerri.ytdl.util.FileUtil
+import com.deniscerri.ytdl.util.MixBatches
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -36,6 +42,7 @@ class ActiveQueuedDownloadsFragment : Fragment() {
     private lateinit var sheetSubtitle: TextView
     private lateinit var queuedContainer: View
     private lateinit var reorderButton: MaterialButton
+    private lateinit var mixReserveButton: MaterialButton
     private lateinit var pauseResumeButton: MaterialButton
     private lateinit var emptyQueueFab: ExtendedFloatingActionButton
     private lateinit var behavior: BottomSheetBehavior<ViewGroup>
@@ -43,6 +50,7 @@ class ActiveQueuedDownloadsFragment : Fragment() {
     // -1 until the first value arrives. Placing the sheet before everything is known is what made it jump around
     private var activeCount = -1
     private var queueCount = -1
+    private var reserveCount = 0
     private var cardHeight = 0
     private var placed = false
     private var fabWanted = false
@@ -78,6 +86,7 @@ class ActiveQueuedDownloadsFragment : Fragment() {
         sheetSubtitle = view.findViewById(R.id.sheet_subtitle)
         queuedContainer = view.findViewById(R.id.queued_container)
         reorderButton = view.findViewById(R.id.sheet_reorder)
+        mixReserveButton = view.findViewById(R.id.sheet_mix_reserve)
         pauseResumeButton = view.findViewById(R.id.sheet_pause_resume)
         emptyQueueFab = view.findViewById(R.id.empty_queue_fab)
 
@@ -85,6 +94,7 @@ class ActiveQueuedDownloadsFragment : Fragment() {
         // A leftover placed = true skipped the fade in and left the new sheet invisible
         activeCount = -1
         queueCount = -1
+        reserveCount = 0
         cardHeight = 0
         placed = false
         fabWanted = false
@@ -126,6 +136,23 @@ class ActiveQueuedDownloadsFragment : Fragment() {
 
         reorderButton.setOnClickListener {
             (childFragmentManager.findFragmentById(R.id.queued_container) as? QueuedDownloadsFragment)?.toggleDragHandles()
+        }
+
+        mixReserveButton.setOnClickListener { showMixReserveDialog() }
+
+        // Mix en tandas: lo que espera su tanda fuera de la cola. Si la app se cerró justo entre dos tandas, la
+        // siguiente entra ahora
+        val appContext = requireContext().applicationContext
+        lifecycleScope.launch(Dispatchers.IO) { MixBatches.resume(appContext) }
+        viewLifecycleOwner.lifecycleScope.launch {
+            DBManager.getInstance(appContext).downloadDao
+                .getDownloadsCountByStatusFlow(listOf(DownloadRepository.Status.Reserved.toString()))
+                .distinctUntilChanged()
+                .collectLatest {
+                    reserveCount = it
+                    mixReserveButton.isVisible = it > 0
+                    mixReserveButton.text = resources.getQuantityString(R.plurals.mix_batches_reserve, it, it)
+                }
         }
 
         val pauseResumeClick = View.OnClickListener {
@@ -202,6 +229,28 @@ class ActiveQueuedDownloadsFragment : Fragment() {
         pauseResumeButton.isVisible = wanted && queueCount > 0
         fabWanted = wanted && queueCount == 0
         if (fabWanted) emptyQueueFab.show() else emptyQueueFab.hide()
+    }
+
+    private fun showMixReserveDialog() {
+        if (reserveCount <= 0) return
+        val appContext = requireContext().applicationContext
+        MaterialAlertDialogBuilder(requireContext())
+            .setTitle(getString(R.string.mix_batches_title, MixBatches.BATCH_SIZE))
+            .setMessage(getString(R.string.mix_batches_message, MixBatches.BATCH_SIZE, reserveCount))
+            .setNegativeButton(R.string.mix_batches_keep, null)
+            .setPositiveButton(R.string.mix_batches_remove) { _, _ ->
+                lifecycleScope.launch {
+                    val removed = withContext(Dispatchers.IO) { MixBatches.clear(appContext) }
+                    if (removed > 0) {
+                        Toast.makeText(
+                            appContext,
+                            resources.getQuantityString(R.plurals.mix_batches_removed, removed, removed),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+            }
+            .show()
     }
 
     private fun updateSubtitle() {

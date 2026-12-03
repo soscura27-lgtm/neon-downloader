@@ -186,6 +186,14 @@ class DownloadQueueUtil(private val context: Context) {
         var queued : List<DownloadItem> = listOf()
         var resultMessage = ""
 
+        // Mix en tandas: entra a la cola la primera tanda y el resto espera en reserva (util/MixBatches)
+        val reserved = withContext(Dispatchers.IO) { MixBatches.reserveOverflow(queuedItems, dao) }
+        val reservedMessage = if (reserved.isEmpty()) "" else context.getString(
+            R.string.mix_batches_queued,
+            MixBatches.BATCH_SIZE,
+            reserved.size
+        )
+
         //if scheduler is on
         val useScheduler = sharedPreferences.getBoolean("use_scheduler", false)
         if (useScheduler && !alarmScheduler.isDuringTheScheduledTime()){
@@ -193,6 +201,7 @@ class DownloadQueueUtil(private val context: Context) {
                 val stored = repository.updateAll(queuedItems)
                 applyQueuePlacement(stored)
                 alarmScheduler.schedule()
+                resultMessage = reservedMessage
             }else{
                 sharedPreferences.edit().putBoolean("use_scheduler", false).apply()
                 resultMessage = context.getString(R.string.enable_alarm_permission)
@@ -200,7 +209,12 @@ class DownloadQueueUtil(private val context: Context) {
         }else{
             queued = repository.updateAll(queuedItems)
             applyQueuePlacement(queued)
-            resultMessage = repository.startDownloadWorker(queued, context).getOrElse { "" }
+            // los de la reserva no van al descargador: entran después, tanda a tanda
+            val toStart = queued.filter { it.status != DownloadRepository.Status.Reserved.toString() }
+            resultMessage = repository.startDownloadWorker(toStart, context).getOrElse { "" }
+            if (reservedMessage.isNotEmpty()) {
+                resultMessage = if (resultMessage.isBlank()) reservedMessage else "${resultMessage.trimEnd()}\n$reservedMessage"
+            }
         }
 
         return Result(queued = queued, duplicates = existingItemIDs, message = resultMessage)

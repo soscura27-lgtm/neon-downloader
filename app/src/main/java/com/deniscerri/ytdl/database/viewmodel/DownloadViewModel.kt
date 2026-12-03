@@ -741,6 +741,9 @@ class DownloadViewModel(private val application: Application) : AndroidViewModel
             processingItems.emit(true)
             try {
                 val toInsert = mutableListOf<DownloadItem>()
+                // descargar ya: todos entran a la cola de una sola vez (antes era una puesta en cola y un
+                // descargador nuevo por cada vídeo, lo que con un Mix o una lista larga trababa el teléfono)
+                val toQueue = mutableListOf<DownloadItem>()
                 itemIDs.forEachIndexed { index, id ->
                     val item = resultRepository.getItemByID(id) ?: return@forEachIndexed
                     val preferredType = forcedType ?: DownloadType.valueOf(getDownloadType(url = item.url).toString())
@@ -757,11 +760,17 @@ class DownloadViewModel(private val application: Application) : AndroidViewModel
 
                     if (downloadNow) {
                         downloadItem.status = DownloadRepository.Status.Queued.toString()
-                        queueDownloads(listOf(downloadItem))
+                        toQueue.add(downloadItem)
                     }else{
                         toInsert.add(downloadItem)
                         //repository.insert(downloadItem)
                     }
+                }
+                if (processingItemsJob?.isCancelled == true) {
+                    throw CancellationException()
+                }
+                if (toQueue.isNotEmpty()) {
+                    queueDownloads(toQueue)
                 }
                 toInsert.chunked(500).forEach { chunked ->
                     repository.insertAll(chunked)

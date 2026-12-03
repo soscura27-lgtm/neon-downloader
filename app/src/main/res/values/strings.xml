@@ -728,7 +728,7 @@
     <string name="explore_download_choose_title">What do you want to download?</string>
     <string name="explore_download_only_video">Only this video</string>
     <string name="explore_download_whole_playlist">The whole playlist</string>
-    <string name="explore_download_whole_mix">The whole Mix (up to %1$d videos)</string>
+    <string name="explore_download_whole_mix">The whole Mix (up to %1$d videos, in batches of %2$d)</string>
     <string name="explore_reading_list">Reading the list…</string>
     <string name="explore_reading_list_count">Reading the list… %1$d videos found</string>
     <string name="explore_list_empty">No videos were found in that list. If it is private, sign in and turn on \"Use my account for downloads\".</string>
@@ -1051,4 +1051,19 @@
     <string name="neon_lyrics_source_video_captions">Video subtitles</string>
     <string name="neon_lyrics_source_video_description">Video description</string>
     <string name="neon_lyrics_source_video_auto">YouTube automatic subtitles (may have mistakes)</string>
+
+    <!-- Mix en tandas (util/MixBatches) -->
+    <plurals name="mix_batches_reserve">
+        <item quantity="one">%d Mix video waiting</item>
+        <item quantity="other">%d Mix videos waiting</item>
+    </plurals>
+    <string name="mix_batches_title">Mix in batches of %d</string>
+    <string name="mix_batches_message">To keep the phone running smoothly, Mix videos enter the queue %1$d at a time. The next batch comes in by itself as soon as the previous one has no videos left waiting.\n\nStill to come: %2$d.</string>
+    <string name="mix_batches_keep">Keep going</string>
+    <string name="mix_batches_remove">Remove the rest</string>
+    <plurals name="mix_batches_removed">
+        <item quantity="one">%d Mix video removed</item>
+        <item quantity="other">%d Mix videos removed</item>
+    </plurals>
+    <string name="mix_batches_queued">Mix: it downloads in batches of %1$d. The other %2$d videos will come in by themselves.</string>
 </resources>

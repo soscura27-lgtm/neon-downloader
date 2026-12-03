@@ -21,6 +21,7 @@ import com.deniscerri.ytdl.util.ApkInstallUtil
 import com.deniscerri.ytdl.util.BgUtilsPoTokenGeneratorUtil
 import com.deniscerri.ytdl.util.Extensions.hasReachedEnd
 import com.deniscerri.ytdl.util.NotificationUtil
+import com.deniscerri.ytdl.util.MixBatches
 import com.deniscerri.ytdl.util.ObserveAlarmScheduler
 import com.deniscerri.ytdl.util.ThemeUtil
 import kotlinx.coroutines.CompletableDeferred
@@ -63,6 +64,9 @@ class App : Application() {
                         putString("version", BuildConfig.VERSION_NAME)
                     }
                 }
+
+                // Mix en tandas: si la app se cerró justo entre dos tandas, entra la siguiente
+                MixBatches.resume(this@App)
 
                 val db = DBManager.getInstance(this@App)
                 val scheduler = ObserveAlarmScheduler(this@App)

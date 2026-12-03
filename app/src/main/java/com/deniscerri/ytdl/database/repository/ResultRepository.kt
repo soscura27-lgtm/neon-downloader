@@ -266,17 +266,21 @@ class ResultRepository(private val resultDao: ResultDao, commandTemplateDao: Com
         if (resetResults) deleteAll()
 
         val finalResults = mutableListOf<ResultItem>()
+        // un Mix puede repetir canciones: cada vídeo una sola vez
+        val seen = HashSet<String>()
         var itemCounts = 0
-        ytdlpUtil.getFromYTDL(url) {
+        ytdlpUtil.getFromYTDL(url) { chunk ->
             currentCoroutineContext().ensureActive()
+            val fresh = chunk.filter { seen.add(it.url.getIDFromYoutubeURL() ?: it.url) }
+            if (fresh.isEmpty()) return@getFromYTDL
             if (addToResults) {
-                val ids = resultDao.insertMultiple(it)
+                val ids = resultDao.insertMultiple(fresh)
                 ids.forEachIndexed { index, id ->
-                    it[index].id = id
+                    fresh[index].id = id
                 }
             }
-            finalResults.addAll(it)
-            itemCounts += it.size
+            finalResults.addAll(fresh)
+            itemCounts += fresh.size
             itemCount.value = itemCounts
         }
 

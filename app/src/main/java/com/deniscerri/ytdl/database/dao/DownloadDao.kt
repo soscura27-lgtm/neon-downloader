@@ -119,7 +119,8 @@ interface DownloadDao {
     @Query("DELETE from downloads where status = 'Processing' AND url=:url")
     suspend fun deleteProcessingByUrl(url: String)
 
-    @Query("SELECT * FROM downloads WHERE status in('Active','Queued', 'QueuedPaused', 'Scheduled')")
+    // también la reserva de un Mix: así no se repite un vídeo que ya espera su tanda
+    @Query("SELECT * FROM downloads WHERE status in('Active','Queued', 'QueuedPaused', 'Scheduled', 'Reserved')")
     fun getActiveAndQueuedDownloadsList() : List<DownloadItem>
 
     @Query("UPDATE downloads SET status='Queued', downloadStartTime = -1 where status in ('Paused', 'QueuedPaused')")
@@ -239,7 +240,8 @@ interface DownloadDao {
     @Query("DELETE FROM downloads WHERE status='Error'")
     suspend fun deleteErrored()
 
-    @Query("DELETE FROM downloads WHERE status in ('Queued', 'QueuedPaused')")
+    // la reserva de un Mix va con la cola: si no, la siguiente tanda volvería a llenarla
+    @Query("DELETE FROM downloads WHERE status in ('Queued', 'QueuedPaused', 'Reserved')")
     suspend fun deleteQueued()
 
     @Query("DELETE FROM downloads WHERE status='Saved'")
@@ -257,7 +259,7 @@ interface DownloadDao {
     @Query("DELETE FROM downloads WHERE id in (:list)")
     suspend fun deleteAllWithIDs(list: List<Long>)
 
-    @Query("UPDATE downloads SET status='Cancelled' WHERE status in('Queued','QueuedPaused','Active', 'Scheduled', 'Paused')")
+    @Query("UPDATE downloads SET status='Cancelled' WHERE status in('Queued','QueuedPaused','Active', 'Scheduled', 'Paused', 'Reserved')")
     suspend fun cancelActiveQueued()
 
     @Query("DELETE FROM downloads WHERE status='Processing' AND id=:id")
@@ -509,4 +511,52 @@ interface DownloadDao {
 
     @Query("SELECT COUNT(id) FROM downloads WHERE status='Processing' AND incognito='1' and id in (:ids)")
     fun getProcessingAsIncognitoCountByIDs(ids: List<Long>): Int
+
+    // ---------------------------------------------------------------------------------------------
+    // Mix en tandas (util/MixBatches): los vídeos que esperan su tanda tienen el estado 'Reserved'
+    // ---------------------------------------------------------------------------------------------
+
+    @Query("SELECT COUNT(*) FROM downloads WHERE status = :status")
+    suspend fun countByStatus(status: String): Int
+
+    @Query("SELECT COUNT(*) FROM downloads WHERE status = 'Reserved'")
+    suspend fun countReserved(): Int
+
+    /**
+     * Vídeos de un Mix que esperan su turno en la cola (no los que ya se descargan). Los programados para más tarde
+     * no cuentan hasta que llega su hora: no deben frenar las tandas de otro Mix.
+     */
+    @Query("""
+        SELECT COUNT(*) FROM downloads
+        WHERE (status IN ('Queued', 'QueuedPaused') OR (status = 'Scheduled' AND downloadStartTime <= :now))
+        AND playlistURL LIKE '%list=RD%'
+    """)
+    suspend fun countWaitingMixVideos(now: Long): Int
+
+    @Query("SELECT COALESCE(MAX(queueOrder), 0) FROM downloads WHERE status = 'Reserved'")
+    suspend fun getLastReservedOrder(): Int
+
+    /** La siguiente tanda: las primeras de la reserva cuya hora ya llegó (las de un Mix programado esperan a su hora). */
+    @Query("SELECT id FROM downloads WHERE status = 'Reserved' AND downloadStartTime <= :now ORDER BY queueOrder, id LIMIT :limit")
+    suspend fun getNextReservedIds(limit: Int, now: Long): List<Long>
+
+    @Query("SELECT id FROM downloads WHERE status = 'Reserved'")
+    fun getReservedDownloadIdsFlow(): Flow<List<Long>>
+
+    /** Las programadas para una hora siguen programadas; el resto entra con [status] (en cola o en pausa). */
+    @Query("""
+        UPDATE downloads SET status = CASE WHEN downloadStartTime > 0 THEN 'Scheduled' ELSE :status END
+        WHERE id IN (:ids) AND status = 'Reserved'
+    """)
+    suspend fun releaseReserved(ids: List<Long>, status: String)
+
+    /** Pasa una tanda de la reserva a la cola: al principio de la cola y en su orden. */
+    @Transaction
+    suspend fun moveReservedToQueue(ids: List<Long>, status: String) {
+        releaseReserved(ids, status)
+        putAtPositionInQueue(ids, 1)
+    }
+
+    @Query("DELETE FROM downloads WHERE status = 'Reserved'")
+    suspend fun deleteReserved()
 }

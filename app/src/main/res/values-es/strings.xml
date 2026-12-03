@@ -675,7 +675,7 @@
     <string name="explore_download_choose_title">¿Qué quieres descargar?</string>
     <string name="explore_download_only_video">Solo este vídeo</string>
     <string name="explore_download_whole_playlist">Toda la playlist</string>
-    <string name="explore_download_whole_mix">El Mix completo (hasta %1$d vídeos)</string>
+    <string name="explore_download_whole_mix">El Mix completo (hasta %1$d vídeos, en tandas de %2$d)</string>
     <string name="explore_reading_list">Leyendo la lista…</string>
     <string name="explore_reading_list_count">Leyendo la lista… %1$d vídeos encontrados</string>
     <string name="explore_list_empty">No se encontró ningún vídeo en esa lista. Si es privada, inicia sesión y activa \"Usar mi cuenta para descargar\".</string>
@@ -1012,4 +1012,21 @@
     <string name="lyrics_plain">Solo texto</string>
     <string name="embed_lyrics_summary">Busca la letra en lrclib.net y la mete en las descargas de audio</string>
     <string name="save_lrc_file_summary">Guarda la letra sincronizada como archivo .lrc junto a las descargas de audio</string>
+
+    <!-- Mix en tandas (util/MixBatches) -->
+    <plurals name="mix_batches_reserve">
+        <item quantity="one">%d vídeo del Mix en reserva</item>
+        <item quantity="many">%d vídeos del Mix en reserva</item>
+        <item quantity="other">%d vídeos del Mix en reserva</item>
+    </plurals>
+    <string name="mix_batches_title">Mix en tandas de %d</string>
+    <string name="mix_batches_message">Para no saturar el teléfono, los vídeos del Mix entran a la cola de %1$d en %1$d. La siguiente tanda entra sola en cuanto la anterior ya no tiene vídeos esperando.\n\nFaltan %2$d.</string>
+    <string name="mix_batches_keep">Seguir</string>
+    <string name="mix_batches_remove">Quitar los que faltan</string>
+    <plurals name="mix_batches_removed">
+        <item quantity="one">Se quitó %d vídeo del Mix</item>
+        <item quantity="many">Se quitaron %d vídeos del Mix</item>
+        <item quantity="other">Se quitaron %d vídeos del Mix</item>
+    </plurals>
+    <string name="mix_batches_queued">Mix: se descarga en tandas de %1$d. Los otros %2$d vídeos entrarán solos.</string>
 </resources>

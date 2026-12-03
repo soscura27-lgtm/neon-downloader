@@ -10,6 +10,7 @@ import android.content.res.Resources
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.util.Log
 import android.widget.Toast
@@ -35,6 +36,7 @@ import com.deniscerri.ytdl.util.Extensions.fixYtdlpPath
 import com.deniscerri.ytdl.util.Extensions.getMediaDuration
 import com.deniscerri.ytdl.util.Extensions.toStringDuration
 import com.deniscerri.ytdl.util.FileUtil
+import com.deniscerri.ytdl.util.MixBatches
 import com.deniscerri.ytdl.util.NotificationUtil
 import com.deniscerri.ytdl.util.WorkerEventBus
 import com.deniscerri.ytdl.util.extractors.ytdlp.YTDLPUtil
@@ -53,6 +55,9 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.collections.addAll
 import kotlin.random.Random
 
@@ -134,13 +139,32 @@ class DownloadWorker(
         val maxDelay = downloadDelay.split("-")[1].toFloat()
         val hasDownloadDelay = minDelay > 0 || maxDelay > 0
 
+        // Descargas que este worker ya lanzó y que la base de datos aún no marca como activas. Cuentan como en marcha:
+        // si no, un cambio en la cola llegado en ese instante las volvía a lanzar (y la segunda mataba a la primera)
+        val launching: MutableSet<Long> = ConcurrentHashMap.newKeySet<Long>()
+
         queuedItems.collectLatest { items ->
             if (this@DownloadWorker.isStopped) return@collectLatest
+
+            // Mix en tandas: si la tanda anterior ya no tiene vídeos esperando, entra la siguiente. La cola cambia y
+            // esta lectura se repite sola con los vídeos nuevos
+            val released = try {
+                MixBatches.releaseNextBatch(context, fromWorker = true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Mix en tandas", e)
+                emptyList()
+            }
+            if (released.isNotEmpty()) return@collectLatest
 
             runningYTDLInstances.clear()
             val activeDownloads = dao.getActiveDownloadsList()
             activeDownloads.forEach {
                 runningYTDLInstances.add(it.id)
+            }
+            launching.forEach {
+                if (!runningYTDLInstances.contains(it)) runningYTDLInstances.add(it)
             }
 
             val running = ArrayList(runningYTDLInstances)
@@ -168,14 +192,16 @@ class DownloadWorker(
             }
 
             val eligibleDownloads = if (priorityItemIDs.isNotEmpty()) {
-                val tmp = priorityItemIDs.take(concurrentDownloads)
+                val tmp = priorityItemIDs.take(concurrentDownloads.coerceAtLeast(0))
                 items.filter { it.id !in running && tmp.contains(it.id) }
             }else{
-                items.take(concurrentDownloads).filter {  it.id !in running }
+                // primero se quitan las que ya están en marcha: así se llenan todos los huecos libres
+                items.filter { it.id !in running }.take(concurrentDownloads.coerceAtLeast(0))
             }
 
             eligibleDownloads.forEach{downloadItem ->
                 priorityItemIDs.remove(downloadItem.id)
+                launching.add(downloadItem.id)
 
                 val notification = notificationUtil.createDownloadServiceNotification(openDownloadQueue, downloadItem.title.ifEmpty { downloadItem.url })
                 notificationUtil.notify(downloadItem.id.toInt(), notification)
@@ -185,6 +211,8 @@ class DownloadWorker(
 
                         downloadItem.status = DownloadRepository.Status.Active.toString()
                         dao.update(downloadItem)
+                        // ya figura como activa: desde aquí la cuenta la base de datos
+                        launching.remove(downloadItem.id)
 
                         if (hasDownloadDelay) {
                             val delaySec = if (minDelay >= maxDelay) minDelay else Random.Default.nextFloat() * (maxDelay - minDelay) + minDelay
@@ -251,6 +279,10 @@ class DownloadWorker(
                                 "Type: ${downloadItem.type}\n" +
                                 "Command:\n$commandString \n\n"
                         val logString = StringBuilder(initialLogDetails)
+                        // líneas para el registro guardado, que se escriben juntas como mucho una vez por segundo
+                        val pendingLog = StringBuilder()
+                        val logFlushing = AtomicBoolean(false)
+                        var lastLogFlush = 0L
                         val logItem = LogItem(
                             0,
                             downloadItem.title.ifBlank { downloadItem.playlistTitle.ifEmpty { downloadItem.url } },
@@ -289,11 +321,25 @@ class DownloadWorker(
                                     line, progress.toInt(), 0, title,
                                     NotificationUtil.Companion.DOWNLOAD_SERVICE_CHANNEL_ID
                                 )
-                                CoroutineScope(Dispatchers.IO).launch {
-                                    if (logDownloads) {
-                                        logRepo.update(line, logItem.id)
+                                synchronized(logString) {
+                                    logString.appendCapped(line, initialLogDetails.length)
+                                }
+                                if (logDownloads) {
+                                    synchronized(pendingLog) { pendingLog.append(line).append('\n') }
+                                    val now = SystemClock.elapsedRealtime()
+                                    if (now - lastLogFlush >= LOG_FLUSH_MS && logFlushing.compareAndSet(false, true)) {
+                                        lastLogFlush = now
+                                        CoroutineScope(Dispatchers.IO).launch {
+                                            try {
+                                                val chunk = synchronized(pendingLog) {
+                                                    pendingLog.toString().also { pendingLog.setLength(0) }
+                                                }
+                                                if (chunk.isNotBlank()) logRepo.update(chunk.trimEnd('\n'), logItem.id)
+                                            } finally {
+                                                logFlushing.set(false)
+                                            }
+                                        }
                                     }
-                                    logString.append("$line\n")
                                 }
                             }
                         }.onSuccess {
@@ -501,10 +547,17 @@ class DownloadWorker(
                             }
 
                             if (logDownloads) {
+                                val rest = synchronized(pendingLog) {
+                                    pendingLog.toString().also { pendingLog.setLength(0) }
+                                }
+                                if (rest.isNotBlank()) logRepo.update(rest.trimEnd('\n'), logItem.id)
                                 logRepo.update(it.message ?: "", logItem.id)
                             } else {
-                                logString.append("${it.message ?: it.stackTraceToString()}\n")
-                                logItem.content = logString.toString()
+                                val content = synchronized(logString) {
+                                    logString.append("${it.message ?: it.stackTraceToString()}\n")
+                                    logString.toString()
+                                }
+                                logItem.content = content
                                 val logID = logRepo.insert(logItem)
                                 downloadItem.logID = logID
                             }
@@ -539,12 +592,16 @@ class DownloadWorker(
                         }
                     }
 
-                    if (hasDownloadDelay) {
-                        downloadLock.withLock {
+                    try {
+                        if (hasDownloadDelay) {
+                            downloadLock.withLock {
+                                processDownloadBlock()
+                            }
+                        } else {
                             processDownloadBlock()
                         }
-                    } else {
-                        processDownloadBlock()
+                    } finally {
+                        launching.remove(downloadItem.id)
                     }
                 }
 
@@ -568,6 +625,23 @@ class DownloadWorker(
         val runningYTDLInstances: MutableList<Long> = mutableListOf()
         const val TAG = "DownloadWorker"
         private val downloadLock = Mutex()
+
+        /** El registro guardado de una descarga se actualiza como mucho una vez por este tiempo. */
+        private const val LOG_FLUSH_MS = 1000L
+
+        /** Salida de yt-dlp que se guarda en memoria por descarga para el registro de errores (lo más reciente). */
+        private const val LOG_MAX_CHARS = 256 * 1024
+        private const val LOG_TRIM_TO = 192 * 1024
+
+        /** Añade una línea; si el texto pasa del tope, quita lo más antiguo sin tocar la cabecera ([keepFrom] caracteres). */
+        private fun StringBuilder.appendCapped(line: String, keepFrom: Int) {
+            append(line).append('\n')
+            if (length > LOG_MAX_CHARS && keepFrom < length) {
+                val excess = length - LOG_TRIM_TO
+                val end = (keepFrom + excess).coerceAtMost(length)
+                if (end > keepFrom) delete(keepFrom, end)
+            }
+        }
     }
 
     class WorkerProgress(

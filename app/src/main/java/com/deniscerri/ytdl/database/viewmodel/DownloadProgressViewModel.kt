@@ -101,13 +101,17 @@ class DownloadProgressViewModel(application: Application) : AndroidViewModel(app
             }
         }
 
-        // 2) Qué hay activo, en espera y en pausa
+        // 2) Qué hay activo, en espera y en pausa. Los vídeos de un Mix que esperan su tanda (reserva) cuentan como en
+        // espera: así el lote es el Mix entero y no parece terminar entre una tanda y la siguiente
         viewModelScope.launch(Dispatchers.Default) {
             combine(
                 dao.getActiveDownloadIdsFlow().distinctUntilChanged(),
                 dao.getQueuedDownloadIdsFlow().distinctUntilChanged(),
-                dao.getPausedDownloadIdsFlow().distinctUntilChanged()
-            ) { active, queued, paused -> Snapshot(active, queued, paused) }
+                dao.getPausedDownloadIdsFlow().distinctUntilChanged(),
+                dao.getReservedDownloadIdsFlow().distinctUntilChanged()
+            ) { active, queued, paused, reserved ->
+                Snapshot(active, if (reserved.isEmpty()) queued else queued + reserved, paused)
+            }
                 .collect { onStatus(it) }
         }
 
@@ -185,7 +189,8 @@ class DownloadProgressViewModel(application: Application) : AndroidViewModel(app
             DownloadRepository.Status.Active,
             DownloadRepository.Status.Queued,
             DownloadRepository.Status.QueuedPaused,
-            DownloadRepository.Status.Paused -> Outcome.PENDING
+            DownloadRepository.Status.Paused,
+            DownloadRepository.Status.Reserved -> Outcome.PENDING
             else -> Outcome.DROP
         }
     }

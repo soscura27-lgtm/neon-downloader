@@ -35,6 +35,7 @@ import com.deniscerri.ytdl.util.Extensions.readJsonValue
 import com.deniscerri.ytdl.util.Extensions.toStringDuration
 import com.deniscerri.ytdl.util.FileUtil
 import com.deniscerri.ytdl.util.FormatUtil
+import com.deniscerri.ytdl.util.MixBatches
 import com.google.gson.Gson
 import com.google.gson.Strictness
 import com.google.gson.reflect.TypeToken
@@ -67,7 +68,6 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
     companion object {
         /** Un Mix de YouTube (list=RD...) no tiene final: se leen como máximo estos vídeos. */
         const val MIX_MAX_ITEMS = 300
-        private val MIX_LIST_PARAM = Regex("[?&]list=RD")
     }
 
     private fun YTDLRequest.applyDefaultOptionsForFetchingData(url: String?) {
@@ -179,7 +179,7 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
             // fechas aproximadas ("hace 3 meses") de cada vídeo de un canal, para poder filtrar por fecha
             request.addOption("--extractor-args", "youtubetab:approximate_date")
         }
-        if (query.isYoutubeURL() && MIX_LIST_PARAM.containsMatchIn(query)) {
+        if (MixBatches.isMixUrl(query)) {
             // el Mix no se acaba nunca: sin tope yt-dlp seguiría pidiendo vídeos sin parar
             request.addOption("--playlist-end", MIX_MAX_ITEMS.toString())
         }
@@ -1080,6 +1080,12 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
         if (downloadItem.url.isYoutubeURL() && downloadItem.url.getIDFromYoutubeURL() == null) {
             useItemURL = true
         }
+        // Un vídeo de un Mix (list=RD...) se pide con su propia dirección. Pedirlo a través del Mix obligaba a yt-dlp
+        // a leer el Mix entero (decenas de páginas, sin final) por cada vídeo solo para quedarse con uno: era lo que
+        // hacía tan lenta la descarga de un Mix y saturaba el teléfono. El título y el número de la lista se ponen
+        // más abajo igual que con la opción "usar la dirección del elemento".
+        val mixVideo = !useItemURL && MixBatches.isMixVideo(downloadItem)
+        if (mixVideo) useItemURL = true
 
         var isPlaylistItem = false
 
@@ -1108,6 +1114,8 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
         }
 
         request.addOption("--newline")
+        // por si la dirección del vídeo trae también la del Mix: solo ese vídeo
+        if (mixVideo) request.addOption("--no-playlist")
         request.addOption("--plugin-dirs", FileUtil.getBundledYTDLPPluginsPath(context))
 
         val metadataCommands = StringJoiner(" ")

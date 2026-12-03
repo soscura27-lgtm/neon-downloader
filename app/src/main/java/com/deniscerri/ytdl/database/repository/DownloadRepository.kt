@@ -71,7 +71,9 @@ class DownloadRepository(private val downloadDao: DownloadDao) {
     val scheduledDownloadsCount : Flow<Int> = downloadDao.getDownloadsCountByStatusFlow(listOf(Status.Scheduled).toListString())
 
     enum class Status {
-        Active, Paused, Queued, QueuedPaused, Error, Cancelled, Saved, Processing, Scheduled, Duplicate
+        Active, Paused, Queued, QueuedPaused, Error, Cancelled, Saved, Processing, Scheduled, Duplicate,
+        /** Vídeo de un Mix que espera su tanda fuera de la cola (util/MixBatches). */
+        Reserved
     }
 
     suspend fun insert(item: DownloadItem) : Long {

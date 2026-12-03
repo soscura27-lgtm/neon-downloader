@@ -68,6 +68,7 @@ import com.deniscerri.ytdl.database.viewmodel.ResultViewModel
 import com.deniscerri.ytdl.ui.downloads.QueuePlacementDialog
 import com.deniscerri.ytdl.ui.lyrics.LyricsDialog
 import com.deniscerri.ytdl.ui.more.NeonUpdates
+import com.deniscerri.ytdl.util.MixBatches
 import com.deniscerri.ytdl.util.QueuePlacement
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.button.MaterialButton
@@ -1230,7 +1231,7 @@ class ExploreFragment : Fragment() {
 
     private fun listLabel(page: YoutubeUrls.Page): String {
         return if (page.isMix) {
-            getString(R.string.explore_download_whole_mix, YoutubeUrls.MIX_LIMIT)
+            getString(R.string.explore_download_whole_mix, YoutubeUrls.MIX_LIMIT, MixBatches.BATCH_SIZE)
         } else {
             getString(R.string.explore_download_whole_playlist)
         }

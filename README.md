@@ -31,7 +31,10 @@ cian y naranja neón, tipografía Orbitron y fondo espacial). Está basada en
   lo permiten.
 - **Bloqueador de anuncios** propio en Explorar (peticiones de publicidad, anuncios en pantalla y
   salto de los anuncios del reproductor). Se activa y desactiva desde el menú ⋮.
-- Descarga de **playlist o Mix completos** con un toque.
+- Descarga de **playlist o Mix completos** con un toque. Un **Mix se descarga en tandas de 10**: entran 10 vídeos a
+  la cola y, en cuanto la tanda ya no tiene vídeos esperando, entra la siguiente sola, hasta acabar. Así el teléfono
+  no se satura y cada vídeo se descarga directamente (sin volver a leer el Mix entero). En la pantalla de descargas
+  se ve cuántos esperan su tanda y se pueden quitar.
 - **Selector masivo** para un canal (Vídeos / Shorts / Directos), una playlist o un Mix: buscar,
   filtrar por duración, fecha o "no descargados", ordenar y elegir todo, los primeros N, un rango
   ("del 20 al 80") o vídeo por vídeo.
