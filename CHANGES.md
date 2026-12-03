@@ -56,8 +56,9 @@ Aviso de modificación (GPL‑3.0 §5a). Base: <https://github.com/deniscerri/yt
 - **Cola y descargador más ligeros**: "descargar ya" sin hoja de opciones pone toda la lista en cola de una vez
   (antes, una puesta en cola y un `DownloadWorker` nuevo por vídeo); el worker no relanza una descarga que acaba de
   arrancar y aún no figura como activa (`launching`), llena todos los huecos libres y no falla si hay más descargas
-  activas que las permitidas; la salida de yt-dlp ya no crea una corrutina por línea (registro guardado como mucho una
-  vez por segundo y salida en memoria con tope de 256 KB); `ResultRepository.getYoutubeMix` quita vídeos repetidos.
+  activas que las permitidas; la salida de yt-dlp ya no crea una corrutina por línea (el registro guardado se escribe
+  en orden, como mucho una vez por segundo y completo al terminar; la salida en memoria tiene tope de 256 KB);
+  `ResultRepository.getYoutubeMix` quita vídeos repetidos.
 - **Escuchar solo audio en segundo plano** (`services/MusicService.kt`, `ui/explore/ExplorePlayer.kt`,
   botón "Escuchar" y barra del reproductor en `fragment_explore.xml`): servicio `MediaSessionService`
   (Media3 `media3-session`, tipo de servicio en primer plano `mediaPlayback`) con ExoPlayer. El audio se

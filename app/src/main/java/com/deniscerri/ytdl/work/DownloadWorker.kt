@@ -10,7 +10,6 @@ import android.content.res.Resources
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.util.Log
 import android.widget.Toast
@@ -43,6 +42,7 @@ import com.deniscerri.ytdl.util.extractors.ytdlp.YTDLPUtil
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -56,7 +56,6 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.collections.addAll
 import kotlin.random.Random
@@ -279,10 +278,9 @@ class DownloadWorker(
                                 "Type: ${downloadItem.type}\n" +
                                 "Command:\n$commandString \n\n"
                         val logString = StringBuilder(initialLogDetails)
-                        // líneas para el registro guardado, que se escriben juntas como mucho una vez por segundo
+                        // líneas para el registro guardado: se escriben juntas y en orden, como mucho una vez por segundo
                         val pendingLog = StringBuilder()
-                        val logFlushing = AtomicBoolean(false)
-                        var lastLogFlush = 0L
+                        val logWrite = Mutex()
                         val logItem = LogItem(
                             0,
                             downloadItem.title.ifBlank { downloadItem.playlistTitle.ifEmpty { downloadItem.url } },
@@ -298,6 +296,24 @@ class DownloadWorker(
                             downloadItem.logID = logItem.id
                             dao.update(downloadItem)
                         }
+
+                        // escribe en el registro guardado las líneas que esperan; no se corta a medias
+                        suspend fun flushLog(): Unit = withContext(NonCancellable) {
+                            logWrite.withLock {
+                                val chunk = synchronized(pendingLog) {
+                                    pendingLog.toString().also { pendingLog.setLength(0) }
+                                }
+                                if (chunk.isNotBlank()) logRepo.update(chunk.trimEnd('\n'), logItem.id)
+                            }
+                        }
+                        val logFlusher = if (logDownloads) {
+                            CoroutineScope(Dispatchers.IO).launch {
+                                while (true) {
+                                    delay(LOG_FLUSH_MS)
+                                    flushLog()
+                                }
+                            }
+                        } else null
 
                         runCatching {
                             RuntimeManager.getInstance().destroyProcessById(downloadItem.id.toString())
@@ -326,22 +342,12 @@ class DownloadWorker(
                                 }
                                 if (logDownloads) {
                                     synchronized(pendingLog) { pendingLog.append(line).append('\n') }
-                                    val now = SystemClock.elapsedRealtime()
-                                    if (now - lastLogFlush >= LOG_FLUSH_MS && logFlushing.compareAndSet(false, true)) {
-                                        lastLogFlush = now
-                                        CoroutineScope(Dispatchers.IO).launch {
-                                            try {
-                                                val chunk = synchronized(pendingLog) {
-                                                    pendingLog.toString().also { pendingLog.setLength(0) }
-                                                }
-                                                if (chunk.isNotBlank()) logRepo.update(chunk.trimEnd('\n'), logItem.id)
-                                            } finally {
-                                                logFlushing.set(false)
-                                            }
-                                        }
-                                    }
                                 }
                             }
+                        }.also {
+                            // terminó yt-dlp (bien, mal o cancelado): se guarda lo que faltaba del registro
+                            logFlusher?.cancel()
+                            if (logDownloads) flushLog()
                         }.onSuccess {
                             notificationUtil.clearNotificationThrottleState(downloadItem.id.toInt())
                             resultRepo.updateDownloadItem(downloadItem)?.apply {
@@ -547,10 +553,6 @@ class DownloadWorker(
                             }
 
                             if (logDownloads) {
-                                val rest = synchronized(pendingLog) {
-                                    pendingLog.toString().also { pendingLog.setLength(0) }
-                                }
-                                if (rest.isNotBlank()) logRepo.update(rest.trimEnd('\n'), logItem.id)
                                 logRepo.update(it.message ?: "", logItem.id)
                             } else {
                                 val content = synchronized(logString) {

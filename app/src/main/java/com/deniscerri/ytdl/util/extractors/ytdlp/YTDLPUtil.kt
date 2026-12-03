@@ -1084,7 +1084,7 @@ class YTDLPUtil(private val context: Context, private val commandTemplateDao: Co
         // a leer el Mix entero (decenas de páginas, sin final) por cada vídeo solo para quedarse con uno: era lo que
         // hacía tan lenta la descarga de un Mix y saturaba el teléfono. El título y el número de la lista se ponen
         // más abajo igual que con la opción "usar la dirección del elemento".
-        val mixVideo = !useItemURL && MixBatches.isMixVideo(downloadItem)
+        val mixVideo = MixBatches.isMixVideo(downloadItem)
         if (mixVideo) useItemURL = true
 
         var isPlaylistItem = false
