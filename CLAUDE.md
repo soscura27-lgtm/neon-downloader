@@ -9,8 +9,11 @@ Reglas permanentes pedidas por el dueño del proyecto. Valen para cualquier sesi
   `apk-main` (marcada como Latest) para `main` y `apk-<rama>` (pre-release) para las demás ramas.
   Enlace fijo de la última versión de `main`:
   `https://github.com/soscura27-lgtm/neon-downloader/releases/latest/download/NeonDownloader.apk`.
-- `main` es la versión estable que instala el dueño (el enlace fijo de arriba). El trabajo se prueba
-  en la rama de la sesión y pasa a `main` cuando el dueño lo aprueba.
+- `main` es la versión estable que instala el dueño (el enlace fijo de arriba). Permiso permanente del
+  dueño (03-12-2026): cada cambio se compila primero en la rama de la sesión y, en cuanto está verificado
+  (compilación correcta en Actions y APK con la firma estable), pasa a `main` sin volver a preguntar.
+  Lo que no compile o no se haya podido verificar no pasa a `main`. Nunca forzar `main`: si tiene
+  commits que la rama no tiene, se fusionan primero en la rama y se vuelve a compilar.
 - Para comprobar que un cambio compila: push a la rama de trabajo y revisar la ejecución en la
   pestaña Actions (herramientas de GitHub). Para recompilar sin cambios: "Run workflow" del mismo flujo.
 - `.github/workflows/probar-letras.yml` no compila: comprueba que YouTube Music y LRCLIB siguen
