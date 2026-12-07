@@ -211,7 +211,10 @@ object LyricsFinder {
         /** Sin saber qué canción es: la parte del título que la nombra ("Mon Laferte Tu Falta de Querer"). */
         val head: String = if (weak) TitleParser.head(track.title) else ""
 
-        /** Es un cover, un directo, un acústico...: la letra es la de la canción original. */
+        /**
+         * Es un cover, un directo, un acústico... que YouTube no reconoció: la letra es la de la canción original, pero
+         * no se canta a los mismos tiempos (aunque dure casi lo mismo), así que se enseña sin tiempos.
+         */
         val performance: Boolean = weak && TitleParser.isPerformance(track.title)
 
         /**
@@ -297,8 +300,15 @@ object LyricsFinder {
             tasks[RANK_NETEASE] = { attempt.ask { netEase(clues) } }
         }
         if (clues.names.isNotEmpty()) tasks[RANK_OVH] = { attempt.ask { lyricsOvh(clues) } }
+        if (clues.performance) {
+            // ninguna trae tiempos que valgan: gana la fuente preferida sin esperar a las demás
+            val withoutTimes = tasks.mapValues { (_, task) -> untimed(task) }
+            return best(race(withoutTimes, plainOnly = withoutTimes.keys, initial = initial))
+        }
         return best(race(tasks, plainOnly = setOf(RANK_OVH), initial = initial))
     }
+
+    private fun untimed(task: suspend () -> Lyrics?): suspend () -> Lyrics? = { task()?.let { withoutTiming(it) } }
 
     /**
      * Lanza todas las [tasks] a la vez y devuelve lo que encontraron (más [initial]). Deja de esperar en cuanto
@@ -375,12 +385,15 @@ object LyricsFinder {
         var plain: Lyrics? = null
         var opened = 0
 
-        /** La letra de la pista si trae tiempos que valen; si solo trae texto, se guarda por si no hay nada mejor. */
+        /**
+         * La letra de la pista si trae tiempos que valen (o si es un cover o un directo, que no los usa); si solo trae
+         * texto, se guarda por si no hay nada mejor.
+         */
         fun tryTrack(videoId: String): Lyrics? {
             if (opened >= MAX_YTM_TRACKS || !tried.add(videoId)) return null
             opened++
             val lyrics = youtubeMusicSong(videoId, clues) ?: return null
-            if (lyrics.synced) return lyrics
+            if (lyrics.synced || clues.performance) return lyrics
             if (plain == null) plain = lyrics
             return null
         }
@@ -402,7 +415,7 @@ object LyricsFinder {
             // un cover o un directo sin el artista original en el título: la canción es la primera que YouTube Music
             // da con ese mismo nombre (la más escuchada)
             if (songs.isEmpty() && clues.performance && query == clues.head) {
-                songs = listOfNotNull(found.firstOrNull { TitleParser.sameTitle(it.title, listOf(clues.head to "")) })
+                songs = listOfNotNull(found.firstOrNull { TitleParser.sameName(it.title, clues.head) })
             }
             for (song in songs.take(2)) tryTrack(song.videoId)?.let { return it }
         }
@@ -442,6 +455,7 @@ object LyricsFinder {
             )
         }
         for (query in clues.queries) {
+            if (clues.performance) plain?.let { return it }
             val results = LrcLibUtil.search(query).filter { clues.accepts(it.trackName, it.artistName) }
             order(results.filter { it.isSynced && timingFits(it.durationSec, clues.durationSec) })
                 .firstOrNull()
@@ -468,7 +482,7 @@ object LyricsFinder {
                 tried.add(song.id)
                 val lyrics = NetEaseLyrics.lyrics(song.id) ?: continue
                 val result = fromNetEase(lyrics, song, synced = lyrics.timed && timingFits(song.durationSec, clues.durationSec))
-                if (result.synced) return result
+                if (result.synced || clues.performance) return result
                 if (plain == null) plain = result
             }
         }
@@ -661,6 +675,13 @@ object LyricsFinder {
     private fun timingFits(lyricsDurationSec: Int, playingDurationSec: Int): Boolean {
         if (playingDurationSec <= 0 || lyricsDurationSec <= 0) return true
         return abs(lyricsDurationSec - playingDurationSec) <= SYNC_TOLERANCE_SEC
+    }
+
+    /** La misma letra, sin tiempos. */
+    private fun withoutTiming(lyrics: Lyrics): Lyrics {
+        if (!lyrics.synced) return lyrics
+        val text = lyrics.text.ifBlank { lyrics.lines.joinToString("\n") { it.text } }
+        return lyrics.copy(lines = text.lines().map { Line(-1, it.trim()) }, synced = false, text = text)
     }
 
     private fun durationGap(a: Int, b: Int): Int = if (a > 0 && b > 0) abs(a - b) else Int.MAX_VALUE / 2
@@ -946,12 +967,22 @@ internal object TitleParser {
     /** ¿El título dice que es un cover, un directo, un acústico...? */
     fun isPerformance(rawTitle: String): Boolean = performanceWords.containsMatchIn(rawTitle)
 
-    /** ¿El nombre de la canción y alguno de sus artistas están en [text] (el título del vídeo)? */
+    /**
+     * ¿El nombre de la canción y, aparte, alguno de sus artistas están en [text] (el título del vídeo)? Aparte, para que
+     * "Ella baila sola (Cover)" no se quede con "Ella Baila Sola" del grupo Ella Baila Sola.
+     */
     fun containedIn(trackName: String, artistName: String, text: String): Boolean {
         val words = normalize(text)
-        val title = comparableTitle(trackName)
-        if (title.isBlank() || !containsWords(words, title)) return false
-        return artistParts(artistName).any { containsWords(words, it) }
+        val title = listOf(comparableTitle(trackName), normalize(bareTitle(trackName)))
+            .firstOrNull { it.isNotBlank() && containsWords(words, it) } ?: return false
+        val rest = " $words ".replaceFirst(" $title ", " ").trim()
+        return artistParts(artistName).any { containsWords(rest, it) }
+    }
+
+    /** ¿Es el mismo nombre sin nada entre paréntesis? ("Ella Baila Sola (Peso Pluma)" y "Ella baila sola"). */
+    fun sameName(trackName: String, name: String): Boolean {
+        val found = normalize(bareTitle(trackName))
+        return found.isNotBlank() && found == normalize(bareTitle(name))
     }
 
     /** ¿Coincide con alguno de los nombres buscados? */
