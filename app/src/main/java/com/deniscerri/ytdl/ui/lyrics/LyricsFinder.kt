@@ -203,17 +203,39 @@ object LyricsFinder {
         val durationSec: Int,
         /** Nombres posibles (canción, artista), del más fiable al menos. */
         val names: List<Pair<String, String>>,
+        /** No se sabe qué canción es (YouTube no la reconoció y no es una canción oficial): solo queda el título. */
+        val weak: Boolean,
         val hl: String,
         val gl: String
     ) {
-        /** Búsquedas distintas ("artista canción"), sin repetir las que solo cambian de orden. */
+        /** Sin saber qué canción es: la parte del título que la nombra ("Mon Laferte Tu Falta de Querer"). */
+        val head: String = if (weak) TitleParser.head(track.title) else ""
+
+        /** Es un cover, un directo, un acústico...: la letra es la de la canción original. */
+        val performance: Boolean = weak && TitleParser.isPerformance(track.title)
+
+        /**
+         * Búsquedas distintas ("artista canción"), sin repetir las que solo cambian de orden; sin saber qué canción es,
+         * la última es [head].
+         */
         val queries: List<String> by lazy {
             val seen = HashSet<String>()
-            names.mapNotNull { (title, artist) ->
-                val words = TitleParser.normalize("$title $artist").split(' ').filter { it.isNotBlank() }.sorted()
-                if (seen.add(words.joinToString(" "))) "$artist $title".trim() else null
+            fun key(text: String) = TitleParser.normalize(text).split(' ').filter { it.isNotBlank() }.sorted().joinToString(" ")
+            val byName = names.mapNotNull { (title, artist) ->
+                "$artist $title".trim().takeIf { seen.add(key("$title $artist")) }
             }
+            val extra = head.takeIf { it.isNotBlank() && seen.add(key(it)) }
+            if (extra == null) byName.take(MAX_QUERIES) else byName.take(MAX_QUERIES - 1) + extra
         }
+
+        /**
+         * ¿Es esta canción? Coincide con alguno de los nombres o, si no se sabe qué canción es, su nombre y alguno de
+         * sus artistas están en el título del vídeo ("Mon Laferte Tu Falta de Querer EN VIVO" -> "Tu Falta De Querer"
+         * de Mon Laferte).
+         */
+        fun accepts(trackName: String, artistName: String): Boolean =
+            TitleParser.matchesAny(trackName, artistName, names) ||
+                    (weak && TitleParser.containedIn(trackName, artistName, track.title))
     }
 
     private suspend fun search(
@@ -259,30 +281,37 @@ object LyricsFinder {
 
         val page = pageTask?.awaitUntil(identifyUntil)
         val duration = info?.durationSec?.takeIf { it > 0 } ?: track.durationSec
-        val clues = Clues(track, duration, TitleParser.candidates(track, info, page), hl, gl)
+        val weak = recognized(page).isEmpty() && info?.isSong != true
+        val clues = Clues(track, duration, TitleParser.candidates(track, info, page), weak, hl, gl)
 
-        // 3. todas las fuentes a la vez
+        // 3. todas las fuentes a la vez (la descripción ya llegó con la página)
+        val initial = HashMap<Int, Lyrics>()
+        page?.description?.let { DescriptionLyrics.find(it) }?.let { text ->
+            initial[RANK_DESCRIPTION] = fromDescription(text, track, clues)
+        }
         val tasks = LinkedHashMap<Int, suspend () -> Lyrics?>()
         if (ownLyrics != null) tasks[RANK_YTM_VIDEO] = { ownLyrics.await() }
-        if (clues.names.isNotEmpty()) {
+        if (clues.queries.isNotEmpty()) {
             tasks[RANK_YTM_SEARCH] = { attempt.ask { youtubeMusicSearch(clues, page) } }
             tasks[RANK_LRCLIB] = { attempt.ask { lrclib(clues) } }
             tasks[RANK_NETEASE] = { attempt.ask { netEase(clues) } }
-            tasks[RANK_OVH] = { attempt.ask { lyricsOvh(clues) } }
         }
-        val results = HashMap(race(tasks))
-        page?.description?.let { DescriptionLyrics.find(it) }?.let { text ->
-            results[RANK_DESCRIPTION] = fromDescription(text, track, clues)
-        }
-        return best(results)
+        if (clues.names.isNotEmpty()) tasks[RANK_OVH] = { attempt.ask { lyricsOvh(clues) } }
+        return best(race(tasks, plainOnly = setOf(RANK_OVH), initial = initial))
     }
 
     /**
-     * Lanza todas las [tasks] a la vez y devuelve lo que encontraron. Deja de esperar en cuanto hay una letra con
-     * tiempos de una fuente a la que no puede ganar ninguna de las que faltan, o cuando se acaba el tiempo.
+     * Lanza todas las [tasks] a la vez y devuelve lo que encontraron (más [initial]). Deja de esperar en cuanto
+     * ninguna de las que faltan puede mejorar lo que ya hay (las de [plainOnly] nunca traen tiempos), o cuando se
+     * acaba el tiempo.
      */
-    private suspend fun race(tasks: Map<Int, suspend () -> Lyrics?>): Map<Int, Lyrics> {
-        if (tasks.isEmpty()) return emptyMap()
+    private suspend fun race(
+        tasks: Map<Int, suspend () -> Lyrics?>,
+        plainOnly: Set<Int>,
+        initial: Map<Int, Lyrics>
+    ): Map<Int, Lyrics> {
+        val out = HashMap(initial)
+        if (tasks.isEmpty()) return out
         val channel = Channel<Pair<Int, Lyrics?>>(Channel.UNLIMITED)
         tasks.forEach { (rank, task) ->
             background.launch {
@@ -294,27 +323,31 @@ object LyricsFinder {
                 channel.trySend(rank to value)
             }
         }
-        val out = HashMap<Int, Lyrics>()
         val pending = tasks.keys.toMutableSet()
         withTimeoutOrNull(SOURCES_TIMEOUT_MS) {
-            while (pending.isNotEmpty()) {
+            while (pending.any { canImprove(it, canSync = it !in plainOnly, results = out) }) {
                 val (rank, value) = channel.receive()
                 pending.remove(rank)
                 if (value != null) out[rank] = value
-                val bestSynced = out.filterValues { it.synced }.keys.minOrNull()
-                if (bestSynced != null && pending.none { it < bestSynced }) break
             }
         }
         channel.close()
         return out
     }
 
-    /** La primera con tiempos (por preferencia de fuente); si no hay, la primera sin tiempos. */
-    private fun best(results: Map<Int, Lyrics>): Lyrics? {
-        val ranks = results.keys.sorted()
-        ranks.firstOrNull { results[it]?.synced == true }?.let { return results[it] }
-        return ranks.firstOrNull()?.let { results[it] }
+    /** ¿Una fuente que aún no contestó puede ganar a la mejor de [results]? */
+    private fun canImprove(rank: Int, canSync: Boolean, results: Map<Int, Lyrics>): Boolean {
+        val bestRank = bestRank(results) ?: return true
+        return if (results.getValue(bestRank).synced) canSync && rank < bestRank else canSync || rank < bestRank
     }
+
+    /** La primera con tiempos (por preferencia de fuente); si no hay, la primera sin tiempos. */
+    private fun bestRank(results: Map<Int, Lyrics>): Int? {
+        val ranks = results.keys.sorted()
+        return ranks.firstOrNull { results[it]?.synced == true } ?: ranks.firstOrNull()
+    }
+
+    private fun best(results: Map<Int, Lyrics>): Lyrics? = bestRank(results)?.let { results[it] }
 
     private fun <T> detached(attempt: Attempt, block: () -> T?): Deferred<T?> =
         background.async { attempt.ask(block) }
@@ -355,16 +388,22 @@ object LyricsFinder {
         // la pista que YouTube reconoció en el vídeo
         recognized(page).mapNotNull { it.musicVideoId }.forEach { id -> tryTrack(id)?.let { return it } }
 
-        for (query in clues.queries.take(MAX_QUERIES)) {
+        for (query in clues.queries) {
             if (opened >= MAX_YTM_TRACKS) break
-            val songs = YoutubeMusicLyrics.searchSongs(query, clues.hl, clues.gl)
-                .filter { it.videoId !in tried && TitleParser.matchesAny(it.title, it.artists.joinToString(", "), clues.names) }
+            val found = YoutubeMusicLyrics.searchSongs(query, clues.hl, clues.gl).filter { it.videoId !in tried }
+            var songs = found
+                .filter { clues.accepts(it.title, it.artists.joinToString(", ")) }
                 .sortedWith(
                     compareBy(
                         { !TitleParser.sameTitle(it.title, clues.names) },
                         { durationGap(it.durationSec, clues.durationSec) }
                     )
                 )
+            // un cover o un directo sin el artista original en el título: la canción es la primera que YouTube Music
+            // da con ese mismo nombre (la más escuchada)
+            if (songs.isEmpty() && clues.performance && query == clues.head) {
+                songs = listOfNotNull(found.firstOrNull { TitleParser.sameTitle(it.title, listOf(clues.head to "")) })
+            }
             for (song in songs.take(2)) tryTrack(song.videoId)?.let { return it }
         }
         return plain
@@ -387,7 +426,7 @@ object LyricsFinder {
         var plain: Lyrics? = null
         clues.names.firstOrNull()?.let { (title, artist) ->
             LrcLibUtil.exact(title, artist, "", clues.durationSec)
-                ?.takeIf { TitleParser.matchesAny(it.trackName, it.artistName, clues.names) }
+                ?.takeIf { clues.accepts(it.trackName, it.artistName) }
                 ?.let { exact ->
                     // LRCLIB ya comprobó la duración: sus tiempos valen
                     if (exact.isSynced) return fromLrclib(exact, synced = true)
@@ -402,9 +441,8 @@ object LyricsFinder {
                 )
             )
         }
-        for (query in clues.queries.take(MAX_QUERIES)) {
-            val results = LrcLibUtil.search(query)
-                .filter { TitleParser.matchesAny(it.trackName, it.artistName, clues.names) }
+        for (query in clues.queries) {
+            val results = LrcLibUtil.search(query).filter { clues.accepts(it.trackName, it.artistName) }
             order(results.filter { it.isSynced && timingFits(it.durationSec, clues.durationSec) })
                 .firstOrNull()
                 ?.let { return fromLrclib(it, synced = true) }
@@ -417,9 +455,9 @@ object LyricsFinder {
     private fun netEase(clues: Clues): Lyrics? {
         val tried = HashSet<Long>()
         var plain: Lyrics? = null
-        for (query in clues.queries.take(MAX_QUERIES)) {
+        for (query in clues.queries) {
             val songs = NetEaseLyrics.search(query)
-                .filter { it.id !in tried && TitleParser.matchesAny(it.title, it.artists.joinToString(", "), clues.names) }
+                .filter { it.id !in tried && clues.accepts(it.title, it.artists.joinToString(", ")) }
                 .sortedWith(
                     compareBy(
                         { !TitleParser.sameTitle(it.title, clues.names) },
@@ -769,6 +807,19 @@ internal object TitleParser {
     private val edgePunctuation = Regex("""^[\s\-–—:|,.]+|[\s\-–—:|,.]+$""")
     private val spaces = Regex("""\s{2,}""")
 
+    /** Dónde empieza lo que sobra en un título sin separadores: "EN VIVO", "Cover", "Lyrics", un año... */
+    private val noise = Regex(
+        """\b(en vivo|live|covers?|karaoke|ac[uú]stic[oa]|acoustic|unplugged|lyrics?|letras?|official|oficial|""" +
+                """video|vídeo|videoclip|audio|hd|4k|sesi[oó]n|session|concierto|concert|tour|gira|(19|20)\d{2})\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /** Un cover, un directo, un acústico...: lo que suena es otra versión de una canción. */
+    private val performanceWords = Regex(
+        """\b(covers?|karaoke|en vivo|live|ac[uú]stic[oa]|acoustic|unplugged|versi[oó]n|tributo|tribute)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
     /** Palabras de los trozos de título que no son ni la canción ni el artista ("| Lyrics", "- Video Oficial"). */
     private val junkWords = setOf(
         "official", "oficial", "video", "videoclip", "clip", "audio", "lyric", "lyrics", "letra", "letras", "con",
@@ -878,6 +929,29 @@ internal object TitleParser {
             addWithVariants(title, artist)
         }
         return out.values.toList()
+    }
+
+    /**
+     * La parte del título que nombra la canción, para buscarla cuando no se sabe cuál es:
+     * "Mon Laferte Tu Falta de Querer  EN VIVO Chile mayo 2016" -> "Mon Laferte Tu Falta de Querer";
+     * "Ella baila sola (Cover)" -> "Ella baila sola".
+     */
+    fun head(rawTitle: String): String {
+        val bare = featuring.replace(anyBrackets.replace(cleanTitle(rawTitle, keepSections = true), " "), " ")
+        val main = bare.split(pipeSplit).map { it.trim() }.firstOrNull { it.isNotBlank() && !isJunk(it) } ?: return ""
+        val cut = noise.find(main)?.let { main.substring(0, it.range.first) } ?: main
+        return cut.replace(edgePunctuation, "").replace(spaces, " ").ifBlank { main.replace(spaces, " ").trim() }
+    }
+
+    /** ¿El título dice que es un cover, un directo, un acústico...? */
+    fun isPerformance(rawTitle: String): Boolean = performanceWords.containsMatchIn(rawTitle)
+
+    /** ¿El nombre de la canción y alguno de sus artistas están en [text] (el título del vídeo)? */
+    fun containedIn(trackName: String, artistName: String, text: String): Boolean {
+        val words = normalize(text)
+        val title = comparableTitle(trackName)
+        if (title.isBlank() || !containsWords(words, title)) return false
+        return artistParts(artistName).any { containsWords(words, it) }
     }
 
     /** ¿Coincide con alguno de los nombres buscados? */
