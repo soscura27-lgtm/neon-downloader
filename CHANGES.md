@@ -142,6 +142,23 @@ Aviso de modificación (GPL‑3.0 §5a). Base: <https://github.com/deniscerri/yt
   velocidad, avisa al saltar (`seeked`, `waiting`, `playing`, `ratechange`) y acepta `seek:<ms>`; la notificación
   solo se vuelve a pintar si cambia algo visible o cada 4 s. Entradas: barra de "Escuchar", hoja del botón de la
   esquina, menú ⋮ de Explorar y Más. Se tradujeron al español los textos de letras de YTDLnis.
+- **Búsqueda de letras nueva** (`ui/lyrics/LyricsFinder.kt`, `YoutubeVideoInfo.kt`, `NetEaseLyrics.kt`,
+  `LyricsOvh.kt`, `LyricsHttp.kt`; búsqueda de canciones en `YoutubeMusicLyrics.kt`; `LrcLibUtil.exact`): fallaba
+  sobre todo al reconocer la canción (vídeos con letra, covers, directos, títulos "Canción - Artista | Lyrics"), no
+  por falta de letras. Ahora: (1) qué canción es: `next` de YouTube Music y `next` de la web de YouTube, cuya sección
+  "Música" (`horizontalCardListRenderer` → `videoAttributeViewModel`) da la canción que Content ID reconoció por el
+  sonido, y los artistas del vídeo (`videoAttributesSectionViewModel`); `TitleParser` lee mejor el título (trozos
+  entre barras, "| Lyrics", comillas, guiones raros, el nombre del artista pegado) y prueba las dos lecturas
+  (artista - canción y al revés). (2) Con esos nombres pregunta a la vez (corrutinas aparte, cada fuente con su tiempo
+  máximo) a YouTube Music (la letra del propio vídeo y la de la canción buscada con el filtro "Canciones"), LRCLIB
+  (`get` exacto y búsqueda), NetEase Cloud Music (`search/get` + `song/lyric`, sin créditos), la descripción del
+  vídeo (sin arrancar yt-dlp) y lyrics.ovh. Cada resultado se valida contra los nombres (canción y algún artista);
+  gana la primera con tiempos que valgan (misma duración ±3 s) por orden de preferencia y no se espera a las fuentes
+  que ya no pueden ganar. Los subtítulos dejan de buscarse solos (casi nunca traían la letra y tardaban): quedan en
+  "Sacar la letra del vídeo", que ahora también sale como botón si no se encontró la letra. "Buscar otra letra" busca
+  en YouTube Music, LRCLIB y NetEase a la vez; la elección se guarda con su fuente (las guardadas antes, solo con el
+  número de LRCLIB, se siguen entendiendo). `scripts/ci/probar_letras.py` repite todo el proceso con vídeos reales y
+  dice qué letra enseñaría la app.
 - Icono de cohete y planeta (vector adaptable, monocromo y PNG heredados).
 
 ## Proyecto
@@ -150,6 +167,6 @@ Aviso de modificación (GPL‑3.0 §5a). Base: <https://github.com/deniscerri/yt
 - Compilación solo en GitHub Actions (`.github/workflows/build-apk.yml`, `scripts/ci/`): APK firmado en
   cada push y publicado en Releases (`apk-main` = Latest, `apk-<rama>` = prueba). Firma estable con la
   clave personal cifrada (`scripts/ci/neon-signing.env.enc`) y un único secreto (`NEON_FIRMA`). Diagnóstico aparte
-  (no compila): `.github/workflows/probar-letras.yml` + `scripts/ci/probar_letras.py` comprueban que YouTube Music y
-  LRCLIB siguen respondiendo como espera la app. Se reemplazaron los flujos de GitHub del original y
+  (no compila): `.github/workflows/probar-letras.yml` + `scripts/ci/probar_letras.py` repiten la búsqueda de letras
+  de la app con vídeos reales y avisan si alguna fuente deja de responder como espera la app. Se reemplazaron los flujos de GitHub del original y
   se quitaron los README traducidos (el README original queda en `UPSTREAM-README.md`).

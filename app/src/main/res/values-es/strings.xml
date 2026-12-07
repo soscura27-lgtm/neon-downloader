@@ -986,6 +986,9 @@
     <string name="neon_lyrics_reload">Volver a buscar la letra</string>
     <string name="neon_lyrics_source_ytm">YouTube Music</string>
     <string name="neon_lyrics_source_lrclib">LRCLIB</string>
+    <string name="neon_lyrics_source_netease">NetEase Cloud Music</string>
+    <string name="neon_lyrics_source_ovh">lyrics.ovh</string>
+    <string name="neon_lyrics_choice_empty">Esa no trae letra. Prueba con otra.</string>
     <string name="neon_lyrics_source_synced">Sincronizada · %1$s · toca una línea para ir a esa parte</string>
     <string name="neon_lyrics_source_plain">Letra · %1$s</string>
     <string name="neon_lyrics_from_video">Sacar la letra del vídeo</string>

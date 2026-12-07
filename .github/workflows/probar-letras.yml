@@ -1,6 +1,7 @@
-# Comprueba que las fuentes de letras de la app (YouTube Music y LRCLIB) siguen respondiendo como la app espera.
-# No compila la app (eso lo hace solo build-apk.yml). Se lanza a mano (Actions → "Comprobar fuentes de letras" →
-# Run workflow) o sola cuando cambia el script de prueba.
+# Comprueba que la búsqueda de letras de la app sigue funcionando: repite con vídeos reales lo que hace la app
+# (reconocer la canción y preguntar a YouTube Music, LRCLIB, NetEase, la descripción y lyrics.ovh) y dice qué letra
+# enseñaría. No compila la app (eso lo hace solo build-apk.yml). Se lanza a mano (Actions → "Comprobar fuentes de
+# letras" → Run workflow) o sola cuando cambia el script de prueba.
 name: Comprobar fuentes de letras
 
 on:
@@ -22,15 +23,15 @@ jobs:
   probar:
     name: Letras
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Descargar el código
         uses: actions/checkout@v4
 
-      - name: yt-dlp (para la letra sacada del vídeo)
-        run: python3 -m pip install --quiet --upgrade "yt-dlp[default]"
+      - name: Herramientas (regex como el de Kotlin; yt-dlp para la letra sacada del vídeo)
+        run: python3 -m pip install --quiet --upgrade regex "yt-dlp[default]"
 
-      - name: Probar YouTube Music y LRCLIB
+      - name: Buscar letras como la app
         env:
           VIDEOS: ${{ inputs.videos }}
         # sin comillas a propósito: cada vídeo es un argumento

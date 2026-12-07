@@ -11,7 +11,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
-import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 /**
@@ -22,6 +21,8 @@ import kotlin.math.abs
  *    de su pestaña "Letra".
  *  - "browse" con ese identificador: la letra. Con el cliente de Android llega con tiempos (línea a línea); con
  *    el de la web, solo el texto.
+ *  - "search" solo de canciones: la pista oficial de una canción por su nombre. Así se encuentra la letra aunque lo
+ *    que suena sea un vídeo con letra, un cover o una subida de otro canal, que en YouTube Music no tienen letra.
  *
  * Todo bloquea: llamar desde un hilo de fondo.
  */
@@ -37,17 +38,15 @@ internal object YoutubeMusicLyrics {
 
     private val JSON = "application/json".toMediaType()
 
+    /** Filtro de búsqueda "Canciones" (el mismo que manda la web de YouTube Music). */
+    private const val SONGS_FILTER = "EgWKAQIIAWoMEA4QChADEAQQCRAF"
+
     /** Identificador de visitante que devuelve YouTube; se reenvía en las siguientes peticiones. */
     @Volatile
     private var visitorData: String? = null
 
-    private val client: OkHttpClient by lazy {
-        OkHttpClient.Builder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
-            .callTimeout(25, TimeUnit.SECONDS)
-            .build()
-    }
+    private val client: OkHttpClient
+        get() = LyricsHttp.client
 
     /** Lo que YouTube Music sabe del vídeo. */
     class Info(
@@ -61,6 +60,10 @@ internal object YoutubeMusicLyrics {
         val counterpartDurationSec: Int,
         val lyricsBrowseId: String?
     ) {
+        /** Es una canción de verdad (la pista, su audio oficial o su videoclip), no un vídeo subido por alguien. */
+        val isSong: Boolean
+            get() = videoType in SONG_TYPES
+
         /**
          * Los tiempos de la letra son los de la canción: valen para este vídeo si es la canción misma (o su audio
          * oficial), o un videoclip que dura lo mismo que la canción.
@@ -73,6 +76,16 @@ internal object YoutubeMusicLyrics {
                 else -> false
             }
     }
+
+    /** Una canción encontrada al buscar por nombre. */
+    class Song(
+        val videoId: String,
+        val title: String,
+        val artists: List<String>,
+        val album: String,
+        val durationSec: Int,
+        val videoType: String
+    )
 
     /** La letra tal como llega: con tiempos ([lines] con timeMs >= 0) o solo el texto. */
     class Found(val lines: List<LyricsFinder.Line>, val text: String, val timed: Boolean, val sourceNote: String)
@@ -183,6 +196,70 @@ internal object YoutubeMusicLyrics {
             )?.optString("musicVideoType").orEmpty(),
             counterpartDurationSec = counterpart?.let { parseDuration(it.runsText("lengthText")) } ?: 0
         )
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // Buscar canciones por nombre
+    // ------------------------------------------------------------------------------------------
+
+    /** Las canciones que YouTube Music encuentra con [query] ("artista canción"), en su orden. */
+    fun searchSongs(query: String, hl: String, gl: String): List<Song> {
+        if (query.isBlank()) return emptyList()
+        val body = JSONObject()
+            .put("context", context(WEB_CLIENT, webVersion(), hl, gl))
+            .put("query", query)
+            .put("params", SONGS_FILTER)
+        val json = post("search", body) ?: return emptyList()
+        val out = ArrayList<Song>()
+        collect(json, "musicResponsiveListItemRenderer") { item ->
+            parseSong(item)?.let { song -> if (out.none { it.videoId == song.videoId }) out.add(song) }
+        }
+        return out
+    }
+
+    /**
+     * Una fila de resultados: flexColumns[0] es el nombre; flexColumns[1], "Artista y Artista • Álbum • 3:45" (los
+     * artistas llevan a su canal, el álbum a su página "MPRE...").
+     */
+    private fun parseSong(item: JSONObject): Song? {
+        val columns = item.optJSONArray("flexColumns") ?: return null
+        fun column(index: Int): JSONArray? = columns.optJSONObject(index)
+            ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
+            ?.optJSONObject("text")
+            ?.optJSONArray("runs")
+
+        val titleRuns = column(0) ?: return null
+        val title = (0 until titleRuns.length()).joinToString("") { titleRuns.optJSONObject(it)?.optString("text").orEmpty() }.trim()
+        val watch = titleRuns.optJSONObject(0)?.obj("navigationEndpoint", "watchEndpoint")
+        val videoId = item.obj("playlistItemData")?.optString("videoId")?.takeIf { it.isNotBlank() }
+            ?: watch?.optString("videoId")?.takeIf { it.isNotBlank() }
+            ?: return null
+        if (title.isBlank()) return null
+
+        val artists = ArrayList<String>()
+        var album = ""
+        var duration = 0
+        var group = 0
+        column(1)?.let { runs ->
+            for (i in 0 until runs.length()) {
+                val run = runs.optJSONObject(i) ?: continue
+                val text = run.optString("text").trim()
+                if (text == "•") {
+                    group++
+                    continue
+                }
+                val browseId = run.obj("navigationEndpoint", "browseEndpoint")?.optString("browseId").orEmpty()
+                when {
+                    browseId.startsWith("MPRE") -> album = text
+                    TIME.matches(text) -> duration = parseDuration(text)
+                    group == 0 && text.isNotBlank() && text !in SEPARATORS -> artists.add(text)
+                }
+            }
+        }
+        val type = watch?.obj("watchEndpointMusicSupportedConfigs", "watchEndpointMusicConfig")
+            ?.optString("musicVideoType")
+            ?: findString(item, "musicVideoType")
+        return Song(videoId, title, artists, album, duration, type.orEmpty())
     }
 
     // ------------------------------------------------------------------------------------------
@@ -354,6 +431,40 @@ internal object YoutubeMusicLyrics {
     // ------------------------------------------------------------------------------------------
 
     private val SEPARATORS = setOf("&", ",", "y", "and", "x", "·")
+    private val TIME = Regex("""^\d{1,2}(:\d{2}){1,2}$""")
+    private val SONG_TYPES = setOf(
+        "MUSIC_VIDEO_TYPE_ATV", "MUSIC_VIDEO_TYPE_OMV", "MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC"
+    )
+
+    /** Llama a [visit] con cada objeto llamado [name], esté donde esté. */
+    private fun collect(node: Any?, name: String, depth: Int = 0, visit: (JSONObject) -> Unit) {
+        if (depth > 60) return
+        when (node) {
+            is JSONObject -> {
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val value = node.opt(key)
+                    if (key == name && value is JSONObject) visit(value) else collect(value, name, depth + 1, visit)
+                }
+            }
+            is JSONArray -> for (i in 0 until node.length()) collect(node.opt(i), name, depth + 1, visit)
+        }
+    }
+
+    /** El primer texto llamado [name] dentro de [node]. */
+    private fun findString(node: Any?, name: String, depth: Int = 0): String? {
+        if (depth > 30) return null
+        when (node) {
+            is JSONObject -> {
+                node.opt(name)?.let { if (it is String) return it }
+                val keys = node.keys()
+                while (keys.hasNext()) findString(node.opt(keys.next()), name, depth + 1)?.let { return it }
+            }
+            is JSONArray -> for (i in 0 until node.length()) findString(node.opt(i), name, depth + 1)?.let { return it }
+        }
+        return null
+    }
     private val START_KEYS = listOf("startTimeMilliseconds", "startTimeMs", "startMs", "startTimeMillis")
     private val TEXT_KEYS = listOf("lyricLine", "text", "line", "lyric")
 
