@@ -742,6 +742,12 @@ CHANNEL_WORDS = re.compile(r"(?:\s*\b(?:official|oficial|music)|vevo)\s*$", re.I
 CAMEL = re.compile(r"(?<=[a-zà-ÿ])(?=[A-ZÀ-Þ])")
 EDGE = re.compile(r"^[\s\-–—:|,.]+|[\s\-–—:|,.]+$")
 SPACES = re.compile(r"\s{2,}")
+NOISE = re.compile(
+    r"\b(en vivo|live|covers?|karaoke|ac[uú]stic[oa]|acoustic|unplugged|lyrics?|letras?|official|oficial|"
+    r"video|vídeo|videoclip|audio|hd|4k|sesi[oó]n|session|concierto|concert|tour|gira|(19|20)\d{2})\b",
+    re.IGNORECASE)
+PERFORMANCE = re.compile(
+    r"\b(covers?|karaoke|en vivo|live|ac[uú]stic[oa]|acoustic|unplugged|versi[oó]n|tributo|tribute)\b", re.IGNORECASE)
 ARTIST_SPLIT = re.compile(
     r"\s*(?:,|&|/|\+|\bx\b|\by\b|\band\b|\bwith\b|\bcon\b|\bfeat\.?|\bft\.?|\bfeaturing\b)\s*", re.IGNORECASE)
 JUNK_WORDS = {
@@ -883,6 +889,23 @@ def matches(track_name, artist_name, title, artist):
         any(contains_words(w, p) for p in found_artists for w in wanted_artists)
 
 
+def head(raw_title):
+    bare = FEAT.sub(" ", ANY_BRACKETS.sub(" ", clean_title(raw_title, keep_sections=True)))
+    main = next((x.strip() for x in PIPE.split(bare) if x.strip() and not is_junk(x)), None)
+    if main is None:
+        return ""
+    m = NOISE.search(main)
+    cut = main[:m.start()] if m else main
+    return SPACES.sub(" ", EDGE.sub("", cut)) or SPACES.sub(" ", main).strip()
+
+
+def contained_in(track_name, artist_name, text):
+    words, title = normalize(text), comparable_title(track_name)
+    if not title or not contains_words(words, title):
+        return False
+    return any(contains_words(words, a) for a in artist_parts(artist_name))
+
+
 def matches_any(track_name, artist_name, names):
     return any(matches(track_name, artist_name, t, a) for t, a in names)
 
@@ -892,14 +915,29 @@ def same_title(track_name, names):
     return any(comparable_title(t) == found for t, _ in names)
 
 
-def queries_of(names):
-    seen, out = set(), []
+def make_clues(track, duration, names, weak):
+    """Como Clues en LyricsFinder.kt."""
+    h = head(track["title"]) if weak else ""
+    seen, by_name = set(), []
+
+    def key(text):
+        return " ".join(sorted(w for w in normalize(text).split(" ") if w))
+
     for title, artist in names:
-        words = " ".join(sorted(w for w in normalize(f"{title} {artist}").split(" ") if w))
-        if words not in seen:
-            seen.add(words)
-            out.append(f"{artist} {title}".strip())
-    return out
+        if key(f"{title} {artist}") not in seen:
+            seen.add(key(f"{title} {artist}"))
+            by_name.append(f"{artist} {title}".strip())
+    if h and key(h) not in seen:
+        queries = by_name[:MAX_QUERIES - 1] + [h]
+    else:
+        queries = by_name[:MAX_QUERIES]
+    return {"track": track, "duration": duration, "names": names, "weak": weak, "head": h,
+            "performance": weak and bool(PERFORMANCE.search(track["title"])), "queries": queries}
+
+
+def accepts(clues, track_name, artist_name):
+    return matches_any(track_name, artist_name, clues["names"]) or \
+        (clues["weak"] and contained_in(track_name, artist_name, clues["track"]["title"]))
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -964,12 +1002,14 @@ def source_ytm_search(clues, page):
             r = try_track(s["musicVideoId"])
             if r:
                 return r
-    for query in clues["queries"][:MAX_QUERIES]:
+    for query in clues["queries"]:
         if state["opened"] >= MAX_YTM_TRACKS:
             break
-        songs = [s for s in search_songs(query)
-                 if s["videoId"] not in tried and matches_any(s["title"], ", ".join(s["artists"]), clues["names"])]
+        found = [s for s in search_songs(query) if s["videoId"] not in tried]
+        songs = [s for s in found if accepts(clues, s["title"], ", ".join(s["artists"]))]
         songs.sort(key=lambda s: (not same_title(s["title"], clues["names"]), gap(s["duration"], clues["duration"])))
+        if not songs and clues["performance"] and query == clues["head"]:
+            songs = [s for s in found if same_title(s["title"], [(clues["head"], "")])][:1]
         for s in songs[:2]:
             r = try_track(s["videoId"])
             if r:
@@ -991,7 +1031,7 @@ def source_lrclib(clues):
     if names:
         title, artist = names[0]
         ex = lrclib_exact(title, artist, clues["duration"])
-        if ex and matches_any(ex["trackName"], ex["artistName"], names):
+        if ex and accepts(clues, ex["trackName"], ex["artistName"]):
             if ex["synced"]:
                 return from_lrclib(ex, True)
             plain = from_lrclib(ex, False)
@@ -999,8 +1039,8 @@ def source_lrclib(clues):
     def order(items):
         return sorted(items, key=lambda x: (not same_title(x["trackName"], names), gap(x["duration"], clues["duration"])))
 
-    for query in clues["queries"][:MAX_QUERIES]:
-        found = [x for x in lrclib_search(query) if matches_any(x["trackName"], x["artistName"], names)]
+    for query in clues["queries"]:
+        found = [x for x in lrclib_search(query) if accepts(clues, x["trackName"], x["artistName"])]
         synced = order([x for x in found if x["synced"] and timing_fits(x["duration"], clues["duration"])])
         if synced:
             return from_lrclib(synced[0], True)
@@ -1012,9 +1052,9 @@ def source_lrclib(clues):
 def source_netease(clues):
     tried, plain = set(), None
     names = clues["names"]
-    for query in clues["queries"][:MAX_QUERIES]:
+    for query in clues["queries"]:
         songs = [s for s in netease_search(query)
-                 if s["id"] not in tried and matches_any(s["title"], ", ".join(s["artists"]), names)]
+                 if s["id"] not in tried and accepts(clues, s["title"], ", ".join(s["artists"]))]
         songs.sort(key=lambda s: (not same_title(s["title"], names), gap(s["duration"], clues["duration"])))
         for s in songs[:2]:
             tried.add(s["id"])
@@ -1110,18 +1150,22 @@ def probe(video_id):
 
     names = candidates(track, info, page)
     duration = info["duration"] if info and info["duration"] > 0 else track["duration"]
-    clues = {"track": track, "duration": duration, "names": names, "queries": queries_of(names)}
+    recognized = page["songs"] if page and len(page["songs"]) <= MAX_RECOGNIZED else []
+    weak = not recognized and not (info and info["isSong"])
+    clues = make_clues(track, duration, names, weak)
     print(f"  nombres: {names[:6]}{' …' if len(names) > 6 else ''}")
-    print(f"  búsquedas: {clues['queries'][:MAX_QUERIES]}")
+    print(f"  búsquedas: {clues['queries']}" + (f" (sin saber qué canción es; cover/directo: {clues['performance']})"
+                                                if weak else ""))
 
+    jobs = {}
+    if clues["queries"]:
+        jobs.update({"YTM búsqueda": (source_ytm_search, clues, page), "LRCLIB": (source_lrclib, clues),
+                     "NetEase": (source_netease, clues)})
     if names:
+        jobs["lyrics.ovh"] = (source_ovh, clues)
+    if jobs:
         with ThreadPoolExecutor(4) as pool:
-            futures = {
-                "YTM búsqueda": pool.submit(timed_call, source_ytm_search, clues, page),
-                "LRCLIB": pool.submit(timed_call, source_lrclib, clues),
-                "NetEase": pool.submit(timed_call, source_netease, clues),
-                "lyrics.ovh": pool.submit(timed_call, source_ovh, clues),
-            }
+            futures = {name: pool.submit(timed_call, *job) for name, job in jobs.items()}
             for name, future in futures.items():
                 value, elapsed, err = future.result()
                 times[name] = elapsed
@@ -1154,15 +1198,26 @@ def best(results):
 
 
 def race_wait(results, times):
-    """Cuánto esperaría la app a las fuentes: hasta tener una con tiempos a la que no gane ninguna de las que faltan."""
+    """Cuánto esperaría la app a las fuentes: hasta que ninguna de las que faltan pueda mejorar lo que ya hay."""
     pending = {k for k in times if k not in ("YTM vídeo", "descripción")}
-    done = {}
+    have = {k: v for k, v in results.items() if k == "descripción"}
+
+    def can_improve(name):
+        best_now = best(have)
+        if best_now is None:
+            return True
+        can_sync, rank, best_rank = name != "lyrics.ovh", RANKS[name], RANKS[best_now["rank"]]
+        return (can_sync and rank < best_rank) if best_now["synced"] else (can_sync or rank < best_rank)
+
+    waited = 0.0
     for name in sorted(pending, key=lambda k: times[k]):
-        done[name] = results.get(name)
-        synced = [RANKS[k] for k, v in done.items() if v and v["synced"]]
-        if synced and all(RANKS[k] > min(synced) for k in pending - set(done)):
-            return min(times[name], SOURCES_TIMEOUT_S)
-    return min(max(times.values(), default=0.0), SOURCES_TIMEOUT_S)
+        if not any(can_improve(k) for k in pending):
+            break
+        pending.discard(name)
+        waited = times[name]
+        if results.get(name):
+            have[name] = results[name]
+    return min(waited, SOURCES_TIMEOUT_S)
 
 
 # ---------------------------------------------------------------------------------------------------------------

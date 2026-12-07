@@ -154,7 +154,10 @@ Aviso de modificación (GPL‑3.0 §5a). Base: <https://github.com/deniscerri/yt
   (`get` exacto y búsqueda), NetEase Cloud Music (`search/get` + `song/lyric`, sin créditos), la descripción del
   vídeo (sin arrancar yt-dlp) y lyrics.ovh. Cada resultado se valida contra los nombres (canción y algún artista);
   gana la primera con tiempos que valgan (misma duración ±3 s) por orden de preferencia y no se espera a las fuentes
-  que ya no pueden ganar. Los subtítulos dejan de buscarse solos (casi nunca traían la letra y tardaban): quedan en
+  que ya no pueden ganar (lyrics.ovh nunca trae tiempos). Si YouTube no reconoció la canción y el título no tiene
+  separadores ("Mon Laferte Tu Falta de Querer EN VIVO Chile 2016"), busca también la parte del título que la nombra
+  (hasta "EN VIVO", "Cover", un año...) y acepta la canción si su nombre y su artista están en el título; en covers y
+  directos, la de la canción original. Los subtítulos dejan de buscarse solos (casi nunca traían la letra y tardaban): quedan en
   "Sacar la letra del vídeo", que ahora también sale como botón si no se encontró la letra. "Buscar otra letra" busca
   en YouTube Music, LRCLIB y NetEase a la vez; la elección se guarda con su fuente (las guardadas antes, solo con el
   número de LRCLIB, se siguen entendiendo). `scripts/ci/probar_letras.py` repite todo el proceso con vídeos reales y
