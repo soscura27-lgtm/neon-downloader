@@ -180,6 +180,16 @@
                 android:layout_marginTop="16dp"
                 android:visibility="gone" />
 
+            <!-- sin letra: sacarla del propio vídeo (subtítulos, descripción) -->
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/lyrics_state_action2"
+                style="@style/Widget.Material3.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="@string/neon_lyrics_from_video"
+                android:visibility="gone" />
+
         </LinearLayout>
 
     </FrameLayout>

@@ -51,7 +51,8 @@ object LrcLibUtil {
                 conn.readTimeout = 10000
                 val code = conn.responseCode
                 when {
-                    code == 404 -> return null
+                    // no existe o la petición no vale: repetirla no cambia nada
+                    code == 404 || code == 400 -> return null
                     code in RETRY_CODES -> {
                         conn.getHeaderField("Retry-After")?.toDoubleOrNull()?.let {
                             delayMs = (it * 1000).toLong().coerceIn(0, MAX_RETRY_DELAY_MS)
@@ -137,6 +138,17 @@ object LrcLibUtil {
     }
 
     fun byId(id: Long): Lyrics? = get("get/$id")?.let { toLyrics(JSONObject(it)) }
+
+    /** La letra registrada exactamente con ese nombre, artista y duración (null si no hay). Bloquea. */
+    fun exact(track: String, artist: String, album: String, durationSec: Int): Lyrics? {
+        if (track.isBlank() || artist.isBlank() || durationSec <= 0) return null
+        return get("get", mapOf(
+            "track_name" to track,
+            "artist_name" to artist,
+            "album_name" to album,
+            "duration" to durationSec.takeIf { it > 0 }?.toString()
+        ))?.let { toLyrics(JSONObject(it)) }
+    }
 
     /** Free text search used by the manual "search again" option, no duration filter. */
     fun search(query: String): List<Lyrics> {
