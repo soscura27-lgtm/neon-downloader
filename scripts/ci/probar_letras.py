@@ -900,10 +900,19 @@ def head(raw_title):
 
 
 def contained_in(track_name, artist_name, text):
-    words, title = normalize(text), comparable_title(track_name)
-    if not title or not contains_words(words, title):
+    """El nombre y, aparte, algún artista ("Ella baila sola (Cover)" no vale para el grupo Ella Baila Sola)."""
+    words = normalize(text)
+    title = next((t for t in (comparable_title(track_name), normalize(bare_title(track_name)))
+                  if t and contains_words(words, t)), None)
+    if title is None:
         return False
-    return any(contains_words(words, a) for a in artist_parts(artist_name))
+    rest = f" {words} ".replace(f" {title} ", " ", 1).strip()
+    return any(contains_words(rest, a) for a in artist_parts(artist_name))
+
+
+def same_name(track_name, name):
+    found = normalize(bare_title(track_name))
+    return bool(found) and found == normalize(bare_title(name))
 
 
 def matches_any(track_name, artist_name, names):
@@ -991,7 +1000,7 @@ def source_ytm_search(clues, page):
         lyrics = youtube_music_song(video_id, clues)
         if lyrics is None:
             return None
-        if lyrics["synced"]:
+        if lyrics["synced"] or clues["performance"]:
             return lyrics
         state["plain"] = state["plain"] or lyrics
         return None
@@ -1009,7 +1018,7 @@ def source_ytm_search(clues, page):
         songs = [s for s in found if accepts(clues, s["title"], ", ".join(s["artists"]))]
         songs.sort(key=lambda s: (not same_title(s["title"], clues["names"]), gap(s["duration"], clues["duration"])))
         if not songs and clues["performance"] and query == clues["head"]:
-            songs = [s for s in found if same_title(s["title"], [(clues["head"], "")])][:1]
+            songs = [s for s in found if same_name(s["title"], clues["head"])][:1]
         for s in songs[:2]:
             r = try_track(s["videoId"])
             if r:
@@ -1040,6 +1049,8 @@ def source_lrclib(clues):
         return sorted(items, key=lambda x: (not same_title(x["trackName"], names), gap(x["duration"], clues["duration"])))
 
     for query in clues["queries"]:
+        if clues["performance"] and plain:
+            return plain
         found = [x for x in lrclib_search(query) if accepts(clues, x["trackName"], x["artistName"])]
         synced = order([x for x in found if x["synced"] and timing_fits(x["duration"], clues["duration"])])
         if synced:
@@ -1065,7 +1076,7 @@ def source_netease(clues):
             r = result("NetEase", s["title"], ", ".join(s["artists"]), synced, found["text"],
                        found["lines"] if synced else [(-1, x) for x in lines_of(found["text"])])
             r["via"] = f"id {s['id']} ({s['duration']}s)"
-            if synced:
+            if synced or clues["performance"]:
                 return r
             plain = plain or r
     return plain
@@ -1183,8 +1194,11 @@ def probe(video_id):
                                             [(-1, x) for x in lines_of(text)])
         print(f"  descripción          : {describe(results.get('descripción'))}")
 
+    if clues["performance"]:
+        # cover o directo que YouTube no reconoció: la letra de la original, sin tiempos
+        results = {k: dict(v, synced=False) for k, v in results.items()}
     winner = best(results)
-    waited = identify + race_wait(results, times)
+    waited = identify + race_wait(results, times, untimed=clues["performance"])
     print(f"  => la app enseña: {describe(winner)} (lista en {waited:.1f} s)")
     return {"video": video_id, "winner": winner, "waited": waited, "names": names}
 
@@ -1197,7 +1211,7 @@ def best(results):
     return dict(results[ordered[0]], rank=ordered[0]) if ordered else None
 
 
-def race_wait(results, times):
+def race_wait(results, times, untimed=False):
     """Cuánto esperaría la app a las fuentes: hasta que ninguna de las que faltan pueda mejorar lo que ya hay."""
     pending = {k for k in times if k not in ("YTM vídeo", "descripción")}
     have = {k: v for k, v in results.items() if k == "descripción"}
@@ -1206,7 +1220,7 @@ def race_wait(results, times):
         best_now = best(have)
         if best_now is None:
             return True
-        can_sync, rank, best_rank = name != "lyrics.ovh", RANKS[name], RANKS[best_now["rank"]]
+        can_sync, rank, best_rank = name != "lyrics.ovh" and not untimed, RANKS[name], RANKS[best_now["rank"]]
         return (can_sync and rank < best_rank) if best_now["synced"] else (can_sync or rank < best_rank)
 
     waited = 0.0
