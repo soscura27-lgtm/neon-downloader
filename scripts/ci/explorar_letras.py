@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Exploración (temporal): qué responden las posibles fuentes nuevas de letras desde GitHub Actions."""
-import base64
+"""Exploración (temporal, 2.ª): cobertura de cada fuente con canciones en español y fuentes de texto."""
+import html
 import json
 import re
 import time
@@ -10,18 +10,26 @@ import urllib.request
 import zlib
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+MOBILE_UA = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 SONGS = [
-    ("DtMF", "Bad Bunny", 237),
-    ("Despacito", "Luis Fonsi", 229),
-    ("Si Antes Te Hubiera Conocido", "KAROL G", 195),
-    ("Ella Baila Sola", "Eslabon Armado", 165),
-    ("Tu Falta De Querer", "Mon Laferte", 290),
-    ("Lamento Boliviano", "Enanitos Verdes", 222),
-    ("Bohemian Rhapsody", "Queen", 355),
+    ("DtMF", "Bad Bunny"),
+    ("Si Antes Te Hubiera Conocido", "KAROL G"),
+    ("Ella Baila Sola", "Eslabon Armado"),
+    ("Tu Falta De Querer", "Mon Laferte"),
+    ("Lamento Boliviano", "Enanitos Verdes"),
+    ("Amor Eterno", "Rocío Dúrcal"),
+    ("El Rey", "Vicente Fernández"),
+    ("AMG", "Natanael Cano"),
+    ("Y LLORO", "Junior H"),
+    ("La Planta", "Caos"),
+    ("Coqueta", "Heredero"),
+    ("Oye Mujer", "Raymix"),
+    ("Hasta la Raíz", "Natalia Lafourcade"),
+    ("Shape of You", "Ed Sheeran"),
 ]
 
 
-def http(url, data=None, headers=None, method=None, timeout=20):
+def http(url, data=None, headers=None, timeout=20):
     h = {"User-Agent": UA}
     h.update(headers or {})
     if isinstance(data, (dict, list)):
@@ -29,292 +37,239 @@ def http(url, data=None, headers=None, method=None, timeout=20):
         h.setdefault("Content-Type", "application/json")
     elif isinstance(data, str):
         data = data.encode()
-    req = urllib.request.Request(url, data=data, headers=h, method=method)
+    req = urllib.request.Request(url, data=data, headers=h)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             raw = r.read()
             if r.headers.get("Content-Encoding") == "gzip":
                 raw = zlib.decompress(raw, 16 + zlib.MAX_WBITS)
-            return r.status, raw.decode("utf-8", "replace"), dict(r.headers)
+            return r.status, raw.decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
-        body = e.read().decode("utf-8", "replace")
-        return e.code, body, dict(e.headers)
+        return e.code, e.read().decode("utf-8", "replace")
     except Exception as e:  # noqa
-        return -1, repr(e), {}
+        return -1, repr(e)
 
 
-def short(o, n=600):
-    s = json.dumps(o, ensure_ascii=False) if not isinstance(o, str) else o
+def short(s, n=300):
+    s = s if isinstance(s, str) else json.dumps(s, ensure_ascii=False)
+    s = s.replace("\n", " / ")
     return s if len(s) <= n else s[:n] + f"…(+{len(s) - n})"
 
 
-def title(t):
+def head(t):
     print("\n" + "=" * 100 + "\n" + t + "\n" + "=" * 100, flush=True)
 
 
-# ---------------------------------------------------------------------------------------------------------------
-# YouTube (web): buscar vídeos y ver "Música de este vídeo" y la descripción
-# ---------------------------------------------------------------------------------------------------------------
-YT = "https://www.youtube.com/youtubei/v1/"
-
-
-def yt_ctx(version):
-    return {"client": {"clientName": "WEB", "clientVersion": version, "hl": "es", "gl": "MX"}, "user": {}}
-
-
-def yt(endpoint, body, version):
-    return http(YT + endpoint + "?prettyPrint=false", body,
-                {"Origin": "https://www.youtube.com", "Referer": "https://www.youtube.com/",
-                 "X-Youtube-Client-Name": "1", "X-Youtube-Client-Version": version})
-
-
-def find_keys(o, pred, path="", out=None, depth=0):
+def find_keys(o, pred, out=None):
     if out is None:
         out = []
-    if depth > 40:
-        return out
     if isinstance(o, dict):
         for k, v in o.items():
-            p = path + "." + k
             if pred(k):
-                out.append((p, v))
-            find_keys(v, pred, p, out, depth + 1)
+                out.append(v)
+            find_keys(v, pred, out)
     elif isinstance(o, list):
-        for i, v in enumerate(o):
-            find_keys(v, pred, path + f"[{i}]", out, depth + 1)
+        for v in o:
+            find_keys(v, pred, out)
     return out
 
 
-def explore_youtube():
-    title("YouTube web: versión de cliente")
-    versions = [time.strftime("2.%Y%m%d.01.00", time.gmtime(time.time() - 2 * 86400)), "2.20250101.01.00"]
-    version = None
-    for v in versions:
-        code, body, _ = yt("search", {"context": yt_ctx(v), "query": "despacito letra"}, v)
-        print(v, code, len(body))
-        if code == 200:
-            version = v
-            break
-    if not version:
-        print("SIN CLIENTE WEB")
+def runs(o):
+    if not isinstance(o, dict):
+        return ""
+    if "runs" in o:
+        return "".join(r.get("text", "") for r in o["runs"])
+    return o.get("simpleText", "")
+
+
+# ---------------------------------------------------------------------------------------------------------------
+YTM = "https://music.youtube.com/youtubei/v1/"
+visitor = None
+
+
+def ytm(endpoint, body, client="WEB_REMIX", version=None):
+    global visitor
+    version = version or time.strftime("1.%Y%m%d.01.00", time.gmtime())
+    ctx = {"client": {"clientName": client, "clientVersion": version, "hl": "es", "gl": "MX"}, "user": {}}
+    if visitor:
+        ctx["client"]["visitorData"] = visitor
+    body = dict(body, context=ctx)
+    h = {"Origin": "https://music.youtube.com", "Referer": "https://music.youtube.com/"}
+    if visitor:
+        h["X-Goog-Visitor-Id"] = visitor
+    code, raw = http(YTM + endpoint + "?prettyPrint=false", body, h)
+    if code != 200:
+        return None
+    d = json.loads(raw)
+    visitor = (d.get("responseContext") or {}).get("visitorData") or visitor
+    return d
+
+
+def ytm_cover(title, artist):
+    d = ytm("search", {"query": f"{artist} {title}", "params": "EgWKAQIIAWoMEA4QChADEAQQCRAF"})
+    if not d:
+        return "search falló"
+    items = find_keys(d, lambda k: k == "musicResponsiveListItemRenderer")
+    if not items:
+        return "sin resultados"
+    it = items[0]
+    vid = (it.get("playlistItemData") or {}).get("videoId")
+    cols = [runs((c.get("musicResponsiveListItemFlexColumnRenderer") or {}).get("text")) for c in it.get("flexColumns", [])]
+    nd = ytm("next", {"videoId": vid, "isAudioOnly": True})
+    browse = None
+    for tab in find_keys(nd, lambda k: k == "tabRenderer"):
+        b = ((tab.get("endpoint") or {}).get("browseEndpoint") or {})
+        pt = (((b.get("browseEndpointContextSupportedConfigs") or {}).get("browseEndpointContextMusicConfig") or {}).get("pageType"))
+        if pt == "MUSIC_PAGE_TYPE_TRACK_LYRICS":
+            browse = b.get("browseId")
+    if not browse:
+        return f"{vid} {cols[:2]} -> sin pestaña de letra"
+    a = ytm("browse", {"browseId": browse}, "ANDROID_MUSIC", "7.21.50")
+    timed = find_keys(a or {}, lambda k: k == "timedLyricsData")
+    if timed and timed[0]:
+        return f"{vid} {cols[:2]} -> CON TIEMPOS ({len(timed[0])} líneas)"
+    w = ytm("browse", {"browseId": browse})
+    desc = find_keys(w or {}, lambda k: k == "musicDescriptionShelfRenderer")
+    if desc:
+        return f"{vid} {cols[:2]} -> texto: {short(runs(desc[0].get('description')), 60)}"
+    return f"{vid} {cols[:2]} -> pestaña sin letra"
+
+
+# ---------------------------------------------------------------------------------------------------------------
+def lrclib(title, artist):
+    code, raw = http("https://lrclib.net/api/search?" + urllib.parse.urlencode({"track_name": title, "artist_name": artist}),
+                     headers={"User-Agent": "YTDLnis (https://github.com/deniscerri/ytdlnis)"})
+    try:
+        arr = json.loads(raw)
+    except Exception:
+        return f"HTTP {code}"
+    if not arr:
+        return "nada"
+    s = sum(1 for x in arr if x.get("syncedLyrics"))
+    return f"{len(arr)} resultados, {s} con tiempos; 1.º: {arr[0].get('trackName')} - {arr[0].get('artistName')}"
+
+
+def netease(title, artist):
+    code, raw = http("https://music.163.com/api/search/get?" + urllib.parse.urlencode({"s": f"{title} {artist}", "type": 1, "limit": 8}),
+                     headers={"Referer": "https://music.163.com/"})
+    try:
+        songs = json.loads(raw)["result"].get("songs") or []
+    except Exception:
+        return f"HTTP {code} {short(raw, 100)}"
+    if not songs:
+        return "nada"
+    s = songs[0]
+    c2, r2 = http(f"https://music.163.com/api/song/lyric?id={s['id']}&lv=1&tv=-1", headers={"Referer": "https://music.163.com/"})
+    try:
+        j = json.loads(r2)
+        lrc = (j.get("lrc") or {}).get("lyric") or ""
+    except Exception:
+        lrc = ""
+    lines = [l for l in lrc.splitlines() if re.match(r"\[\d+:\d+", l)]
+    return f"{s['name']} - {[a['name'] for a in s.get('artists', [])]} {s.get('duration')}ms -> {len(lines)} líneas con tiempo; {short(' | '.join(lines[2:4]), 90)}"
+
+
+# ---------------------------------------------------------------------------------------------------------------
+def letras(title, artist):
+    q = f"{artist} {title}"
+    code, raw = http("https://solr.sscdn.co/letras/m1/?" + urllib.parse.urlencode({"q": q, "wt": "json", "callback": "LetrasSug"}),
+                     headers={"Referer": "https://www.letras.com/"})
+    m = re.search(r"LetrasSug\((.*)\)\s*;?\s*$", raw, re.S)
+    if not m:
+        return f"search HTTP {code} {short(raw, 150)}"
+    try:
+        docs = json.loads(m.group(1))["response"]["docs"]
+    except Exception as e:  # noqa
+        return f"json? {e} {short(m.group(1), 150)}"
+    songs = [d for d in docs if d.get("t") == "2" or d.get("url")]
+    if not songs:
+        return "nada " + short(docs[:2], 200)
+    d = songs[0]
+    url = f"https://www.letras.com/{d.get('dns')}/{d.get('url')}/"
+    c2, page = http(url, headers={"Accept-Language": "es"})
+    m2 = re.search(r'<div class="lyric-original">(.*?)</div>', page, re.S)
+    if not m2:
+        idx = page.find("lyric")
+        return f"{short(d, 200)} page HTTP {c2} sin lyric-original; {short(page[idx:idx + 200], 200)}"
+    text = m2.group(1)
+    text = re.sub(r"<br\s*/?>", "\n", text)
+    text = re.sub(r"</p>\s*<p>", "\n\n", text)
+    text = html.unescape(re.sub(r"<[^>]+>", "", text)).strip()
+    return f"{d.get('txt')} - {d.get('art')} ({url}) -> {len(text.splitlines())} líneas: {short(text, 120)}"
+
+
+# ---------------------------------------------------------------------------------------------------------------
+def genius_try():
+    head("Genius: otros intentos")
+    for ua in (UA, MOBILE_UA):
+        for url in ("https://genius.com/api/search/multi?q=bad%20bunny%20dtmf", "https://genius.com/api/search/song?q=bad%20bunny%20dtmf",
+                    "https://genius.com/Bad-bunny-dtmf-lyrics"):
+            code, raw = http(url, headers={"User-Agent": ua, "Accept": "application/json, text/html"})
+            print(code, url, "mobile" if ua == MOBILE_UA else "desktop", short(raw, 80))
+    # página archivada, para probar el lector de letras
+    code, raw = http("https://archive.org/wayback/available?url=genius.com/Bad-bunny-dtmf-lyrics")
+    print("wayback", code, short(raw, 300))
+    try:
+        snap = json.loads(raw)["archived_snapshots"]["closest"]["url"]
+    except Exception:
         return
-    queries = ["despacito letra", "dtmf bad bunny letra", "ella baila sola cover", "bohemian rhapsody lyrics",
-               "si antes te hubiera conocido karol g letra", "tu falta de querer mon laferte en vivo"]
-    for q in queries:
-        code, body, _ = yt("search", {"context": yt_ctx(version), "query": q}, version)
-        data = json.loads(body) if code == 200 else {}
-        vids = [v for _, v in find_keys(data, lambda k: k == "videoRenderer")][:3]
-        for vr in vids:
-            vid = vr.get("videoId")
-            t = "".join(r.get("text", "") for r in (vr.get("title") or {}).get("runs", []))
-            owner = "".join(r.get("text", "") for r in (vr.get("ownerText") or {}).get("runs", []))
-            title(f"next {vid} | {t} | {owner}")
-            c2, b2, _ = yt("next", {"context": yt_ctx(version), "videoId": vid}, version)
-            if c2 != 200:
-                print("next", c2, b2[:200])
-                continue
-            nd = json.loads(b2)
-            music = find_keys(nd, lambda k: "usic" in k and "Renderer" in k or k in ("videoAttributeViewModel", "carouselLockupRenderer", "infoRowRenderer"))
-            seen = set()
-            for p, v in music:
-                key = p.split(".")[-1]
-                if key in seen and key != "infoRowRenderer":
-                    continue
-                seen.add(key)
-                print("  ", p[-160:], "=>", short(v, 900))
-            desc = find_keys(nd, lambda k: k == "attributedDescriptionBodyText")
-            if desc:
-                print("  DESCRIPCIÓN:", short(desc[0][1].get("content", ""), 300))
-            else:
-                d2 = find_keys(nd, lambda k: k == "description")
-                print("  (sin attributedDescriptionBodyText)", [p for p, _ in d2][:5])
+    snap = re.sub(r"/web/(\d+)/", r"/web/\1id_/", snap)
+    code, page = http(snap)
+    print("archivada", code, len(page))
+    for m in re.finditer(r'<div[^>]*data-lyrics-container="true"[^>]*>', page):
+        print("  contenedor:", m.group(0)[:200])
+    i = page.find('data-lyrics-container="true"')
+    print("  trozo:", page[i:i + 2500].replace("\n", " "))
+    j = page.find('data-lyrics-container="true"', i + 10)
+    if j > 0:
+        print("  trozo 2:", page[j:j + 800].replace("\n", " "))
 
 
 # ---------------------------------------------------------------------------------------------------------------
-# YouTube Music: búsqueda de canciones
-# ---------------------------------------------------------------------------------------------------------------
-def explore_ytm_search():
-    title("YouTube Music: buscar canciones")
-    version = time.strftime("1.%Y%m%d.01.00", time.gmtime())
-    for t, a, d in SONGS[:4]:
-        body = {"context": {"client": {"clientName": "WEB_REMIX", "clientVersion": version, "hl": "es", "gl": "MX"}, "user": {}},
-                "query": f"{a} {t}", "params": "EgWKAQIIAWoMEA4QChADEAQQCRAF"}
-        code, raw, _ = http("https://music.youtube.com/youtubei/v1/search?prettyPrint=false", body,
-                            {"Origin": "https://music.youtube.com", "Referer": "https://music.youtube.com/"})
-        print(f"\n[{t} - {a}] HTTP {code}")
-        if code != 200:
-            print(raw[:300])
-            continue
-        data = json.loads(raw)
-        items = [v for _, v in find_keys(data, lambda k: k == "musicResponsiveListItemRenderer")][:3]
-        for it in items:
-            cols = it.get("flexColumns", [])
-            texts = []
-            for c in cols:
-                runs = (((c.get("musicResponsiveListItemFlexColumnRenderer") or {}).get("text") or {}).get("runs") or [])
-                texts.append(" | ".join(r.get("text", "") for r in runs))
-            vid = ((it.get("playlistItemData") or {}).get("videoId"))
-            mvt = find_keys(it, lambda k: k == "musicVideoType")
-            print("  ", vid, texts, mvt[0][1] if mvt else "")
-        if items:
-            print("   primer item (crudo):", short(items[0], 1500))
-
-
-# ---------------------------------------------------------------------------------------------------------------
-# Musixmatch (API de la app de escritorio)
-# ---------------------------------------------------------------------------------------------------------------
-MXM = "https://apic-desktop.musixmatch.com/ws/1.1/"
-MXM_HEADERS = {"Cookie": "AWSELBCORS=0; AWSELB=0", "Authority": "apic-desktop.musixmatch.com"}
-
-
-def mxm(action, params):
-    params = dict(params)
-    params["app_id"] = "web-desktop-app-v1.0"
-    params["t"] = str(int(time.time() * 1000))
-    code, body, headers = http(MXM + action + "?" + urllib.parse.urlencode(params), headers=MXM_HEADERS)
-    return code, body, headers
-
-
-def explore_musixmatch():
-    title("Musixmatch")
-    token = None
-    for attempt in range(3):
-        code, body, headers = mxm("token.get", {"user_language": "es"})
-        print("token.get", code, short(body, 400), "set-cookie:", short(headers.get("Set-Cookie", ""), 200))
-        try:
-            d = json.loads(body)
-            if d["message"]["header"]["status_code"] == 200:
-                token = d["message"]["body"]["user_token"]
-                break
-        except Exception as e:  # noqa
-            print("  error", e)
-        time.sleep(5)
-    if not token:
-        print("SIN TOKEN")
+def deezer_try():
+    head("Deezer anónimo")
+    code, raw = http("https://auth.deezer.com/login/anonymous?jo=p&rto=c&i=c")
+    print("auth", code, short(raw, 200))
+    try:
+        jwt = json.loads(raw)["jwt"]
+    except Exception:
         return
-    for t, a, d in SONGS:
-        code, body, _ = mxm("macro.subtitles.get", {
-            "format": "json", "namespace": "lyrics_richsynched", "subtitle_format": "mxm",
-            "q_track": t, "q_artist": a, "q_duration": str(d), "f_subtitle_length": str(d), "usertoken": token})
-        print(f"\n[{t} - {a}] HTTP {code} {len(body)}")
-        try:
-            m = json.loads(body)["message"]
-            print("  header:", short(m.get("header"), 200))
-            calls = (m.get("body") or {}).get("macro_calls") or {}
-            for name, call in calls.items():
-                h = (call.get("message") or {}).get("header")
-                b = (call.get("message") or {}).get("body")
-                print("  ", name, short(h, 200))
-                if name == "matcher.track.get" and isinstance(b, dict):
-                    tr = b.get("track", {})
-                    print("     track:", {k: tr.get(k) for k in ("track_id", "track_name", "artist_name", "album_name", "track_length", "has_lyrics", "has_subtitles", "has_richsync", "instrumental", "track_isrc")})
-                if name == "track.lyrics.get" and isinstance(b, dict):
-                    ly = b.get("lyrics") or {}
-                    print("     lyrics:", {k: ly.get(k) for k in ("restricted", "instrumental", "lyrics_language", "lyrics_copyright")}, short(ly.get("lyrics_body", ""), 160))
-                if name == "track.subtitles.get" and isinstance(b, dict):
-                    sl = b.get("subtitle_list") or []
-                    if sl:
-                        sub = sl[0].get("subtitle", {})
-                        print("     subtitle:", {k: sub.get(k) for k in ("subtitle_length", "subtitle_language", "restricted")}, short(sub.get("subtitle_body", ""), 300))
-                    else:
-                        print("     subtitle: vacío", short(b, 200))
-        except Exception as e:  # noqa
-            print("  error", e, body[:300])
-        time.sleep(1)
-    # búsqueda libre
-    code, body, _ = mxm("track.search", {"q": "bad bunny dtmf", "page_size": "5", "page": "1", "s_track_rating": "desc", "usertoken": token, "format": "json"})
-    print("\ntrack.search", code, short(body, 1200))
+    code, raw = http("https://api.deezer.com/search?" + urllib.parse.urlencode({"q": 'artist:"Bad Bunny" track:"DtMF"'}))
+    try:
+        tid = json.loads(raw)["data"][0]["id"]
+    except Exception:
+        print("search", code, short(raw, 200))
+        return
+    q = {"operationName": "SynchronizedTrackLyrics", "variables": {"trackId": str(tid)},
+         "query": "query SynchronizedTrackLyrics($trackId: String!) { track(trackId: $trackId) { id lyrics { id text copyright writers synchronizedLines { lrcTimestamp line duration } } } }"}
+    code, raw = http("https://pipe.deezer.com/api", q, {"Authorization": "Bearer " + jwt})
+    print("lyrics", code, short(raw, 600))
 
 
-# ---------------------------------------------------------------------------------------------------------------
-# NetEase
-# ---------------------------------------------------------------------------------------------------------------
-def explore_netease():
-    title("NetEase")
-    for t, a, d in SONGS[:5]:
-        q = f"{t} {a}"
-        code, body, _ = http("https://music.163.com/api/search/get?" + urllib.parse.urlencode({"s": q, "type": 1, "limit": 5}),
-                             headers={"Referer": "https://music.163.com/", "Cookie": "appver=2.0.2"})
-        print(f"\n[{q}] search HTTP {code}", short(body, 200))
-        try:
-            songs = json.loads(body)["result"]["songs"]
-        except Exception:
-            continue
-        for s in songs[:3]:
-            print("   ", s.get("id"), s.get("name"), [x.get("name") for x in s.get("artists", [])], s.get("duration"))
-        if songs:
-            sid = songs[0]["id"]
-            c2, b2, _ = http(f"https://music.163.com/api/song/lyric?id={sid}&lv=1&kv=1&tv=-1",
-                             headers={"Referer": "https://music.163.com/", "Cookie": "appver=2.0.2"})
-            try:
-                lrc = json.loads(b2).get("lrc", {}).get("lyric", "")
-            except Exception:
-                lrc = b2
-            print("    lyric HTTP", c2, short(lrc, 300))
+def simpmusic_try():
+    head("SimpMusic (por vídeo)")
+    for vid in ("TiebZllW8As", "kJQP7kiw5Fk", "mi-JD4jGVUQ"):
+        code, raw = http(f"https://api-lyrics.simpmusic.org/v1/{vid}")
+        print(vid, code, short(raw, 300))
 
 
-# ---------------------------------------------------------------------------------------------------------------
-# KuGou
-# ---------------------------------------------------------------------------------------------------------------
-def explore_kugou():
-    title("KuGou")
-    for t, a, d in SONGS[:5]:
-        q = f"{a} - {t}"
-        code, body, _ = http("https://mobileservice.kugou.com/api/v3/search/song?" + urllib.parse.urlencode(
-            {"version": 9108, "plat": 0, "pagesize": 8, "showtype": 0, "keyword": q}))
-        print(f"\n[{q}] search HTTP {code}", short(body, 200))
-        try:
-            info = json.loads(body)["data"]["info"]
-        except Exception:
-            continue
-        for s in info[:3]:
-            print("   ", s.get("hash"), s.get("songname"), s.get("singername"), s.get("duration"))
-        if not info:
-            continue
-        h = info[0]["hash"]
-        c2, b2, _ = http("https://krcs.kugou.com/search?" + urllib.parse.urlencode(
-            {"ver": 1, "man": "yes", "client": "mobi", "keyword": "", "duration": "", "hash": h, "album_audio_id": ""}))
-        print("    krcs", c2, short(b2, 300))
-        try:
-            cand = json.loads(b2)["candidates"][0]
-            c3, b3, _ = http("https://lyrics.kugou.com/download?" + urllib.parse.urlencode(
-                {"fmt": "lrc", "charset": "utf8", "client": "pc", "ver": 1, "id": cand["id"], "accesskey": cand["accesskey"]}))
-            content = json.loads(b3).get("content", "")
-            print("    lrc:", short(base64.b64decode(content).decode("utf-8", "replace"), 300))
-        except Exception as e:  # noqa
-            print("    sin letra", e)
-
-
-# ---------------------------------------------------------------------------------------------------------------
-# Genius
-# ---------------------------------------------------------------------------------------------------------------
-def explore_genius():
-    title("Genius")
-    for t, a, d in SONGS[:5]:
-        q = f"{a} {t}"
-        code, body, _ = http("https://genius.com/api/search/song?" + urllib.parse.urlencode({"q": q, "per_page": 5}))
-        print(f"\n[{q}] search HTTP {code}", short(body, 150))
-        try:
-            hits = json.loads(body)["response"]["sections"][0]["hits"]
-        except Exception:
-            continue
-        for h in hits[:3]:
-            r = h["result"]
-            print("   ", r.get("id"), r.get("title"), "|", r.get("primary_artist", {}).get("name"), "|", r.get("url"), r.get("lyrics_state"), r.get("instrumental"))
-        if hits:
-            url = hits[0]["result"]["url"]
-            c2, page, _ = http(url, headers={"Accept": "text/html", "Accept-Language": "es"})
-            blocks = re.findall(r'<div[^>]+data-lyrics-container="true"[^>]*>', page)
-            print("    page HTTP", c2, len(page), "contenedores:", len(blocks))
-            idx = page.find('data-lyrics-container="true"')
-            print("    trozo:", short(page[idx:idx + 700] if idx >= 0 else page[:300], 700))
-            sid = hits[0]["result"]["id"]
-            c3, emb, _ = http(f"https://genius.com/songs/{sid}/embed.js")
-            print("    embed.js HTTP", c3, len(emb), short(emb[:400], 400))
+def ovh_try():
+    head("lyrics.ovh")
+    for t, a in SONGS[:3]:
+        code, raw = http(f"https://api.lyrics.ovh/v1/{urllib.parse.quote(a)}/{urllib.parse.quote(t)}", timeout=15)
+        print(a, t, code, short(raw, 150))
 
 
 def main():
-    for f in (explore_youtube, explore_ytm_search, explore_musixmatch, explore_netease, explore_kugou, explore_genius):
+    head("Cobertura por canción")
+    for t, a in SONGS:
+        print(f"\n### {t} — {a}", flush=True)
+        for name, f in (("YTM", ytm_cover), ("LRCLIB", lrclib), ("NetEase", netease), ("letras.com", letras)):
+            try:
+                print(f"  {name:10}: {f(t, a)}", flush=True)
+            except Exception as e:  # noqa
+                print(f"  {name:10}: FALLO {e!r}")
+    for f in (genius_try, deezer_try, simpmusic_try, ovh_try):
         try:
             f()
         except Exception as e:  # noqa
